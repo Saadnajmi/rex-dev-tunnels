@@ -17,4 +17,4 @@ This note describes what `rex-devtunnel` protects against and what it does not p
 
 ## Post-quantum encryption note
 
-Post-quantum hybrid TLS 1.3 key exchange (`X25519MLKEM768`) is not available in macOS's built-in Python (`LibreSSL 2.8.3`). Achieving post-quantum end-to-end encryption requires either Python linked against OpenSSL 3.5 or newer (such as Homebrew Python) or the Go 1.24+ variant (`go-rexdt` branch), which enables `X25519MLKEM768` in the standard library by default.
+Post-quantum hybrid TLS 1.3 key exchange (`X25519MLKEM768`) is not available in macOS's built-in Python (`LibreSSL 2.8.3`). Achieving post-quantum end-to-end encryption requires either Python linked against OpenSSL 3.5 or newer (such as Homebrew Python) or the Go 1.24+ variant (see PR #1), which enables `X25519MLKEM768` in the standard library by default.

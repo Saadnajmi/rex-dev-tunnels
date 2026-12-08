@@ -72,7 +72,7 @@ Read these limits before you use this plugin on a work machine:
 - **No anonymous Rex listener.** On the host, `rex_dev_tunnel.py` bridges `127.0.0.1` to Rex's local Unix socket on macOS and Linux, or named pipe on Windows. Rex still identifies callers by your OS account.
 - **Single-user machines only.** While sharing or connected, any local process or other user on that machine can reach the `127.0.0.1` port and act as you on the host Rex server. Do not use this plugin on shared multi-user machines.
 - **Destination pinning.** On first connect, `rex_dev_tunnel.py` runs `rex whoami --json` on the forwarded port and pins the remote server's `host_id` to that tunnel. Later reconnects reject a different server.
-- **Post-quantum encryption note.** macOS's built-in Python uses `LibreSSL 2.8.3`, which does not support post-quantum key exchange (`X25519MLKEM768`). Post-quantum TLS 1.3 requires Python linked against OpenSSL 3.5 or newer (such as Homebrew Python) or the Go 1.24+ branch (`go-rexdt`). See `SECURITY.md` for the full threat model.
+- **Post-quantum encryption note.** macOS's built-in Python uses `LibreSSL 2.8.3`, which does not support post-quantum key exchange (`X25519MLKEM768`). Post-quantum TLS 1.3 requires Python linked against OpenSSL 3.5 or newer (such as Homebrew Python) or the Go 1.24+ branch (see PR #1). See `SECURITY.md` for the full threat model.
 
 ## Platform support
 

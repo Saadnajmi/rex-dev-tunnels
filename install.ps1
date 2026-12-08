@@ -43,12 +43,12 @@ function Find-RealPython {
 
 if ($Uninstall) {
   $py = Find-RealPython
-  $rexdt = Join-Path $PluginDir "rex_dev_tunnel.py"
-  if ($py -and (Test-Path $rexdt)) {
+  $helper = Join-Path $PluginDir "rex_dev_tunnel.py"
+  if ($py -and (Test-Path $helper)) {
     $exe = $py[0]
     $baseArgs = if ($py.Length -gt 1) { $py[1..($py.Length - 1)] } else { @() }
-    try { & $exe @($baseArgs + @($rexdt, "unshare")) 2>$null | Out-Null } catch { }
-    try { & $exe @($baseArgs + @($rexdt, "disconnect", "--all")) 2>$null | Out-Null } catch { }
+    try { & $exe @($baseArgs + @($helper, "unshare")) 2>$null | Out-Null } catch { }
+    try { & $exe @($baseArgs + @($helper, "disconnect", "--all")) 2>$null | Out-Null } catch { }
   }
   Remove-ManagedBlock
   Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $PluginDir

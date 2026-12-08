@@ -18,7 +18,7 @@ from unittest import mock
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT / "plugin"))
 
-import rex_dev_tunnel as rexdt  # noqa: E402
+import rex_dev_tunnel  # noqa: E402
 
 
 BANNER_PREFIX = """Welcome to dev tunnels!
@@ -37,37 +37,37 @@ Use 'devtunnel --help' to see available commands or visit: https://aka.ms/devtun
 class TestBannerSafeJson(unittest.TestCase):
     def test_decodes_clean_json(self) -> None:
         raw = '{"tunnel": {"tunnelId": "cool-lake-12345.usw2"}}'
-        self.assertEqual(rexdt.decode_devtunnel_json(raw)["tunnel"]["tunnelId"], "cool-lake-12345.usw2")
+        self.assertEqual(rex_dev_tunnel.decode_devtunnel_json(raw)["tunnel"]["tunnelId"], "cool-lake-12345.usw2")
 
     def test_decodes_banner_prefixed_json(self) -> None:
         raw = BANNER_PREFIX + '{\n  "tunnels": [\n    {"tunnelId": "abc.usw2", "hostConnections": 1}\n  ]\n}\n'
-        parsed = rexdt.decode_devtunnel_json(raw)
+        parsed = rex_dev_tunnel.decode_devtunnel_json(raw)
         self.assertEqual(len(parsed["tunnels"]), 1)
         self.assertEqual(parsed["tunnels"][0]["tunnelId"], "abc.usw2")
 
     def test_decodes_banner_with_trailing_notes(self) -> None:
         raw = BANNER_PREFIX + '{"accessControlEntries": []}\nDone.\n'
-        self.assertEqual(rexdt.decode_devtunnel_json(raw), {"accessControlEntries": []})
+        self.assertEqual(rex_dev_tunnel.decode_devtunnel_json(raw), {"accessControlEntries": []})
 
     def test_rejects_empty_or_non_json(self) -> None:
         with self.assertRaises(ValueError):
-            rexdt.decode_devtunnel_json("", stderr="Unauthorized")
+            rex_dev_tunnel.decode_devtunnel_json("", stderr="Unauthorized")
         with self.assertRaises(ValueError):
-            rexdt.decode_devtunnel_json(BANNER_PREFIX + "No tunnels found.\n")
+            rex_dev_tunnel.decode_devtunnel_json(BANNER_PREFIX + "No tunnels found.\n")
 
 
 class TestFailClosedAclValidation(unittest.TestCase):
     def test_owner_only_empty_entries_passes(self) -> None:
-        rexdt.validate_acl_payload({"accessControlEntries": []}, "tunnel")
+        rex_dev_tunnel.validate_acl_payload({"accessControlEntries": []}, "tunnel")
 
     def test_anonymous_or_org_entry_fails_closed(self) -> None:
         with self.assertRaises(PermissionError):
-            rexdt.validate_acl_payload(
+            rex_dev_tunnel.validate_acl_payload(
                 {"accessControlEntries": [{"type": "Anonymous", "scopes": ["connect"]}]},
                 "tunnel",
             )
         with self.assertRaises(PermissionError):
-            rexdt.validate_acl_payload(
+            rex_dev_tunnel.validate_acl_payload(
                 {"accessControlEntries": [{"type": "Organizations", "subjects": ["tenant-1"]}]},
                 "port",
             )
@@ -75,7 +75,7 @@ class TestFailClosedAclValidation(unittest.TestCase):
     def test_missing_or_malformed_acl_fails_closed(self) -> None:
         for bad in ({}, {"accessControlEntries": None}, {"accessControlEntries": "owner"}, ["bad"]):
             with self.assertRaises(PermissionError):
-                rexdt.validate_acl_payload(bad, "tunnel")
+                rex_dev_tunnel.validate_acl_payload(bad, "tunnel")
 
     def test_verify_owner_only_rejects_leaked_port_acl(self) -> None:
         def fake_run(argv: list[str], timeout: float = 15.0) -> subprocess.CompletedProcess[str]:
@@ -91,19 +91,19 @@ class TestFailClosedAclValidation(unittest.TestCase):
                 argv, 0, stdout=BANNER_PREFIX + '{"accessControlEntries": []}', stderr=""
             )
 
-        with mock.patch.object(rexdt, "run_cli", side_effect=fake_run):
+        with mock.patch.object(rex_dev_tunnel, "run_cli", side_effect=fake_run):
             with self.assertRaises(PermissionError):
-                rexdt.verify_owner_only("devtunnel", "tid.usw2", 17397)
+                rex_dev_tunnel.verify_owner_only("devtunnel", "tid.usw2", 17397)
 
     def test_validate_single_port_rejects_extra_or_malformed_ports(self) -> None:
-        rexdt.validate_single_port({"tunnel": {"ports": [{"portNumber": 17397}]}}, 17397)
+        rex_dev_tunnel.validate_single_port({"tunnel": {"ports": [{"portNumber": 17397}]}}, 17397)
         with self.assertRaises(PermissionError):
-            rexdt.validate_single_port(
+            rex_dev_tunnel.validate_single_port(
                 {"tunnel": {"ports": [{"portNumber": 17397}, {"portNumber": 8080}]}},
                 17397,
             )
         with self.assertRaises(PermissionError):
-            rexdt.validate_single_port({"not_tunnel": {}}, 17397)
+            rex_dev_tunnel.validate_single_port({"not_tunnel": {}}, 17397)
 
     def test_saved_tunnel_replaces_old_port_when_default_port_busy(self) -> None:
         ports = [17397]
@@ -126,8 +126,8 @@ class TestFailClosedAclValidation(unittest.TestCase):
                 return subprocess.CompletedProcess(argv, 0, stdout='{"accessControlEntries": []}', stderr="")
             raise AssertionError(f"unexpected CLI call: {argv}")
 
-        with mock.patch.object(rexdt, "run_cli", side_effect=fake_run):
-            tid = rexdt._ensure_host_tunnel("devtunnel", "Work Mac", 54321, "30d", "saved-tid.usw2")
+        with mock.patch.object(rex_dev_tunnel, "run_cli", side_effect=fake_run):
+            tid = rex_dev_tunnel._ensure_host_tunnel("devtunnel", "Work Mac", 54321, "30d", "saved-tid.usw2")
         self.assertEqual(tid, "saved-tid.usw2")
         self.assertEqual(ports, [54321])
 
@@ -135,56 +135,56 @@ class TestFailClosedAclValidation(unittest.TestCase):
 class TestDynamicPortAndDestinationIdentity(unittest.TestCase):
     def test_parse_forwarding_line_matches_expected_remote_port(self) -> None:
         line = "SSH: Forwarding from 127.0.0.1:17398 to host port 17397."
-        self.assertEqual(rexdt.parse_forwarding_line(line, expected_remote_port=17397), 17398)
-        self.assertIsNone(rexdt.parse_forwarding_line(line, expected_remote_port=9999))
-        self.assertEqual(rexdt.parse_forwarding_line(line, expected_remote_port=None), 17398)
+        self.assertEqual(rex_dev_tunnel.parse_forwarding_line(line, expected_remote_port=17397), 17398)
+        self.assertIsNone(rex_dev_tunnel.parse_forwarding_line(line, expected_remote_port=9999))
+        self.assertEqual(rex_dev_tunnel.parse_forwarding_line(line, expected_remote_port=None), 17398)
 
     def test_pick_free_loopback_port_handles_eaddrinuse(self) -> None:
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as holder:
             holder.bind(("127.0.0.1", 0))
             holder.listen(1)
             busy_port = holder.getsockname()[1]
-            allocated = rexdt.pick_free_loopback_port(preferred=busy_port)
+            allocated = rex_dev_tunnel.pick_free_loopback_port(preferred=busy_port)
             self.assertNotEqual(allocated, busy_port)
             self.assertGreater(allocated, 0)
 
     def test_destination_mismatch_and_missing_host_id_rejected(self) -> None:
         fake_whoami = json.dumps({"host_id": "host-B-uuid", "instance_id": "inst-B", "account": "alice"})
         fake_proc = subprocess.CompletedProcess(["rex"], 0, stdout=fake_whoami, stderr="")
-        with mock.patch.object(rexdt, "run_cli", return_value=fake_proc):
-            info = rexdt.verify_rex_destination("rex", 17397, expected_host_id=None)
+        with mock.patch.object(rex_dev_tunnel, "run_cli", return_value=fake_proc):
+            info = rex_dev_tunnel.verify_rex_destination("rex", 17397, expected_host_id=None)
             self.assertEqual(info["host_id"], "host-B-uuid")
             with self.assertRaises(RuntimeError):
-                rexdt.verify_rex_destination("rex", 17397, expected_host_id="host-A-uuid")
+                rex_dev_tunnel.verify_rex_destination("rex", 17397, expected_host_id="host-A-uuid")
 
         missing_proc = subprocess.CompletedProcess(["rex"], 0, stdout=json.dumps({"account": "alice"}), stderr="")
-        with mock.patch.object(rexdt, "run_cli", return_value=missing_proc):
+        with mock.patch.object(rex_dev_tunnel, "run_cli", return_value=missing_proc):
             with self.assertRaises(RuntimeError):
-                rexdt.verify_rex_destination("rex", 17397, expected_host_id="host-A-uuid")
+                rex_dev_tunnel.verify_rex_destination("rex", 17397, expected_host_id="host-A-uuid")
 
 
 class TestBridgeAndLifecycle(unittest.TestCase):
     def test_detached_process_spawn_and_clean_teardown(self) -> None:
-        pid = rexdt.spawn_detached([sys.executable, "-c", "import time; time.sleep(30)"])
+        pid = rex_dev_tunnel.spawn_detached([sys.executable, "-c", "import time; time.sleep(30)"])
         try:
-            self.assertTrue(rexdt.pid_alive(pid))
+            self.assertTrue(rex_dev_tunnel.pid_alive(pid))
         finally:
-            rexdt.terminate_pid(pid, timeout=3.0)
+            rex_dev_tunnel.terminate_pid(pid, timeout=3.0)
         deadline = time.monotonic() + 3.0
-        while time.monotonic() < deadline and rexdt.pid_alive(pid):
+        while time.monotonic() < deadline and rex_dev_tunnel.pid_alive(pid):
             time.sleep(0.05)
-        self.assertFalse(rexdt.pid_alive(pid))
+        self.assertFalse(rex_dev_tunnel.pid_alive(pid))
 
     def test_bounded_log_caps_size(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             log = Path(td) / "test.log"
             for i in range(1200):
-                rexdt.append_bounded_log(log, f"line-{i} " + ("x" * 80))
-            self.assertLessEqual(log.stat().st_size, rexdt.MAX_LOG_BYTES + 1024)
+                rex_dev_tunnel.append_bounded_log(log, f"line-{i} " + ("x" * 80))
+            self.assertLessEqual(log.stat().st_size, rex_dev_tunnel.MAX_LOG_BYTES + 1024)
 
-    @unittest.skipIf(rexdt.is_windows(), "Unix socket bridge test runs on POSIX")
+    @unittest.skipIf(rex_dev_tunnel.is_windows(), "Unix socket bridge test runs on POSIX")
     def test_local_bridge_tcp_to_unix_round_trip(self) -> None:
-        td = tempfile.mkdtemp(prefix="rexdt-", dir="/tmp")
+        td = tempfile.mkdtemp(prefix="rex-dev-tunnel-", dir="/tmp")
         self.addCleanup(shutil.rmtree, td, True)
         sock_path = os.path.join(td, "e.sock")
 
@@ -204,8 +204,8 @@ class TestBridgeAndLifecycle(unittest.TestCase):
 
         threading.Thread(target=echo_once, daemon=True).start()
 
-        port = rexdt.pick_free_loopback_port(0)
-        bridge = rexdt.LocalBridge(port, "unix", sock_path)
+        port = rex_dev_tunnel.pick_free_loopback_port(0)
+        bridge = rex_dev_tunnel.LocalBridge(port, "unix", sock_path)
         bridge.start()
         self.addCleanup(bridge.stop)
 

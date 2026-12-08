@@ -243,7 +243,7 @@ def pid_alive(pid: int | None) -> bool:
         return True
 
 
-def is_rexdt_pid(pid: int | None) -> bool:
+def is_helper_pid(pid: int | None) -> bool:
     if not pid or pid <= 0 or not pid_alive(pid):
         return False
     if is_windows():
@@ -265,10 +265,10 @@ def is_rexdt_pid(pid: int | None) -> bool:
         return False
 
 
-def terminate_pid(pid: int | None, timeout: float = 5.0, require_rexdt: bool = False) -> None:
+def terminate_pid(pid: int | None, timeout: float = 5.0, require_helper: bool = False) -> None:
     if not pid or not pid_alive(pid):
         return
-    if require_rexdt and not is_rexdt_pid(pid):
+    if require_helper and not is_helper_pid(pid):
         return
     if is_windows():
         subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
@@ -905,13 +905,13 @@ def cmd_share(args: argparse.Namespace) -> dict[str, Any]:
     host_path = sd / "host.json"
     with FileLock(sd / "host.lock"):
         st = read_json(host_path)
-        if st.get("running") and is_rexdt_pid(st.get("pid")):
+        if st.get("running") and is_helper_pid(st.get("pid")):
             return {
                 "ok": True, "already_sharing": True, "user": auth["user"],
                 "tunnel_id": st.get("tunnel_id"), "name": st.get("name"), "port": st.get("port"), "pid": st.get("pid"),
             }
         if st.get("pid"):
-            terminate_pid(st.get("pid"), require_rexdt=True)
+            terminate_pid(st.get("pid"), require_helper=True)
 
         name = args.name or st.get("name") or socket.gethostname()
         port = pick_free_loopback_port(args.port)
@@ -947,10 +947,10 @@ def cmd_unshare(args: argparse.Namespace) -> dict[str, Any]:
         st = read_json(host_path)
         pid = st.get("pid")
     if pid:
-        terminate_pid(pid, require_rexdt=True)
+        terminate_pid(pid, require_helper=True)
     with FileLock(sd / "host.lock"):
         st = read_json(host_path)
-        if st.get("pid") == pid or not is_rexdt_pid(st.get("pid")):
+        if st.get("pid") == pid or not is_helper_pid(st.get("pid")):
             _mark_stopped(st)
             write_json(host_path, st)
         tid = st.get("tunnel_id")
@@ -990,7 +990,7 @@ def cmd_list_machines(args: argparse.Namespace) -> dict[str, Any]:
         if not tid or (own_tid and tid == own_tid):
             continue
         saved = clients.get(tid) or {}
-        active = bool(saved.get("running") and is_rexdt_pid(saved.get("pid")))
+        active = bool(saved.get("running") and is_helper_pid(saved.get("pid")))
         host_conns = int(t.get("hostConnections") or 0)
         machines.append({
             "tunnel_id": tid,
@@ -1016,18 +1016,18 @@ def cmd_connect(args: argparse.Namespace) -> dict[str, Any]:
     with FileLock(sd / "clients.lock"):
         all_c = read_json(clients_path)
         entry = all_c.get(key) or {"tunnel_id": key}
-        if entry.get("running") and entry.get("ready") and is_rexdt_pid(entry.get("pid")) and entry.get("local_port"):
+        if entry.get("running") and entry.get("ready") and is_helper_pid(entry.get("pid")) and entry.get("local_port"):
             return {
                 "ok": True, "already_connected": True, "tunnel_id": key,
                 "name": entry.get("name") or args.name or key,
                 "port": entry["local_port"], "endpoint": entry["endpoint"], "host_id": entry.get("host_id"), "pid": entry["pid"],
             }
-        in_prog = entry.get("pid") if (entry.get("running") and is_rexdt_pid(entry.get("pid"))) else None
+        in_prog = entry.get("pid") if (entry.get("running") and is_helper_pid(entry.get("pid"))) else None
         if in_prog:
             pid, name = in_prog, entry.get("name") or args.name or key
         else:
             if entry.get("pid"):
-                terminate_pid(entry.get("pid"), require_rexdt=True)
+                terminate_pid(entry.get("pid"), require_helper=True)
             name = args.name or entry.get("name") or key
             daemon_argv = [
                 sys.executable, str(Path(__file__).resolve()), "_connect-daemon",
@@ -1064,7 +1064,7 @@ def cmd_disconnect(args: argparse.Namespace) -> dict[str, Any]:
             if all_c[k].get("pid"):
                 pids.append(int(all_c[k]["pid"]))
     for p in pids:
-        terminate_pid(p, require_rexdt=True)
+        terminate_pid(p, require_helper=True)
     with FileLock(sd / "clients.lock"):
         all_c = read_json(clients_path)
         for k in keys:
@@ -1082,11 +1082,11 @@ def cmd_status(args: argparse.Namespace) -> dict[str, Any]:
     auth = check_auth(devtunnel_bin)
     sd = state_dir()
     host = read_json(sd / "host.json")
-    host_alive = bool(host.get("running") and is_rexdt_pid(host.get("pid")))
+    host_alive = bool(host.get("running") and is_helper_pid(host.get("pid")))
     clients = read_json(sd / "clients.json")
     conns = []
     for tid, v in clients.items():
-        alive = bool(v.get("running") and is_rexdt_pid(v.get("pid")))
+        alive = bool(v.get("running") and is_helper_pid(v.get("pid")))
         conns.append({
             "tunnel_id": tid,
             "name": v.get("name"),
