@@ -56,6 +56,68 @@ class TestBannerSafeJson(unittest.TestCase):
             rex_dev_tunnel.decode_devtunnel_json(BANNER_PREFIX + "No tunnels found.\n")
 
 
+class TestDevicePolicyGate(unittest.TestCase):
+    def test_older_rex_without_device_policy_is_gracefully_skipped(self) -> None:
+        old_err = subprocess.CompletedProcess(
+            ["rex"], 2, stdout="", stderr="Error: unknown flag: --json\n\nUsage:\n  rex server [command] [flags]\n"
+        )
+        with mock.patch.object(rex_dev_tunnel, "run_cli", return_value=old_err):
+            res = rex_dev_tunnel.check_device_policy("rex")
+        self.assertFalse(res["supported"])
+        self.assertTrue(res["allowed"])
+
+    def test_exit_1_with_overlapping_unknown_command_text_still_fails_closed(self) -> None:
+        spoofed = subprocess.CompletedProcess(
+            ["rex"], 1, stdout="", stderr='error: unknown command "device-policy" in untrusted policy file'
+        )
+        with mock.patch.object(rex_dev_tunnel, "run_cli", return_value=spoofed):
+            with self.assertRaises(PermissionError):
+                rex_dev_tunnel.check_device_policy("rex")
+
+    def test_untrusted_device_policy_exit_1_fails_closed(self) -> None:
+        bad = subprocess.CompletedProcess(["rex"], 1, stdout="", stderr="policy file permissions are unsafe")
+        with mock.patch.object(rex_dev_tunnel, "run_cli", return_value=bad):
+            with self.assertRaises(PermissionError):
+                rex_dev_tunnel.check_device_policy("rex")
+
+    def test_missing_or_non_boolean_allow_remote_access_fails_closed(self) -> None:
+        for payload in (
+            {},
+            {"allow_remote_access": False, "allow_tailscale": False},
+            {"policy": {"allow_remote_access": False}},
+            {"device_policy": {"allow_remote_access": False}},
+            {"allow_remote_access": "false"},
+            {"allow_remote_access": 1},
+            {"allow_remote_access": None},
+        ):
+            proc = subprocess.CompletedProcess(["rex"], 0, stdout=json.dumps(payload), stderr="")
+            with mock.patch.object(rex_dev_tunnel, "run_cli", return_value=proc):
+                with self.assertRaises(PermissionError):
+                    rex_dev_tunnel.check_device_policy("rex")
+
+    def test_missing_rex_binary_or_timeout_fails_closed_without_crashing_status(self) -> None:
+        for exc in (FileNotFoundError("rex not found"), subprocess.TimeoutExpired(["rex"], 10)):
+            with mock.patch.object(rex_dev_tunnel, "run_cli", side_effect=exc):
+                with self.assertRaises(PermissionError):
+                    rex_dev_tunnel.check_device_policy("rex")
+
+    def test_tailscale_disabled_with_remote_access_allowed_passes(self) -> None:
+        proc = subprocess.CompletedProcess(
+            ["rex"], 0, stdout=json.dumps({"allow_remote_access": True, "allow_tailscale": False}), stderr=""
+        )
+        with mock.patch.object(rex_dev_tunnel, "run_cli", return_value=proc):
+            res = rex_dev_tunnel.check_device_policy("rex")
+        self.assertTrue(res["supported"])
+        self.assertTrue(res["allowed"])
+
+    def test_serve_daemon_parser_requires_rex_flag(self) -> None:
+        ns = rex_dev_tunnel.build_parser().parse_args([
+            "_serve-daemon", "--devtunnel", "/usr/bin/devtunnel", "--rex", "/custom/rex",
+            "--tunnel-id", "tid.usw2", "--port", "17397", "--transport", "unix", "--socket", "/tmp/rex.sock",
+        ])
+        self.assertEqual(ns.rex, "/custom/rex")
+
+
 class TestFailClosedAclValidation(unittest.TestCase):
     def test_owner_only_empty_entries_passes(self) -> None:
         rex_dev_tunnel.validate_acl_payload({"accessControlEntries": []}, "tunnel")

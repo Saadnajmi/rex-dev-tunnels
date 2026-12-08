@@ -394,6 +394,43 @@ def run_cli(argv: list[str], timeout: float = 20.0) -> subprocess.CompletedProce
     return subprocess.run(argv, capture_output=True, text=True, timeout=timeout, check=False)
 
 
+def check_device_policy(rex_bin: str) -> dict[str, Any]:
+    try:
+        r = run_cli([rex_bin, "server", "device-policy", "--json"], timeout=10)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise PermissionError(f"Rex device policy check failed (fail closed): {exc}") from exc
+
+    stderr_low = (r.stderr or "").lower().lstrip()
+    if r.returncode == 2 and not (r.stdout or "").strip() and (
+        stderr_low.startswith('error: unknown command "device-policy"')
+        or (stderr_low.startswith("error: unknown flag: --json") and "usage:\n  rex server" in stderr_low)
+    ):
+        return {"supported": False, "allowed": True}
+    if r.returncode != 0:
+        raise PermissionError(
+            f"Rex device policy could not be trusted (exit {r.returncode}): {(r.stderr or r.stdout).strip()}"
+        )
+    try:
+        data = json.loads(r.stdout)
+    except ValueError as exc:
+        raise PermissionError(f"Rex device policy output is not valid JSON (fail closed): {exc}") from exc
+    if not isinstance(data, dict):
+        raise PermissionError("Rex device policy output is not a JSON object (fail closed)")
+
+    allow_remote = data.get("allow_remote_access")
+    if allow_remote is None:
+        for container_key in ("policy", "effective"):
+            sub = data.get(container_key)
+            if isinstance(sub, dict) and "allow_remote_access" in sub:
+                allow_remote = sub.get("allow_remote_access")
+                break
+    if allow_remote is False:
+        raise PermissionError("remote access is disabled by this machine's Rex device policy")
+    if allow_remote is not True:
+        raise PermissionError("Rex device policy output is missing boolean allow_remote_access (fail closed)")
+    return {"supported": True, "allowed": True, "policy": data}
+
+
 def check_auth(devtunnel_bin: str) -> dict[str, Any]:
     r = run_cli([devtunnel_bin, "user", "show"], timeout=15)
     combined = f"{r.stdout}\n{r.stderr}".strip()
@@ -775,11 +812,12 @@ def cmd_serve_daemon(args: argparse.Namespace) -> int:
 
     def pre_start() -> int | None:
         try:
+            check_device_policy(args.rex)
             verify_owner_only(args.devtunnel, args.tunnel_id, args.port)
             return None
         except PermissionError as exc:
-            append_bounded_log(log_path, f"ACL violation: {exc}")
-            update(running=False, ready=False, pid=None, last_error=f"acl_violation: {exc}")
+            append_bounded_log(log_path, f"policy/ACL violation: {exc}")
+            update(running=False, ready=False, pid=None, last_error=f"policy_violation: {exc}")
             return 2
         except Exception as exc:
             if looks_like_auth_error(str(exc)):
@@ -797,11 +835,12 @@ def cmd_serve_daemon(args: argparse.Namespace) -> int:
                 if time.monotonic() - last_check >= ACL_RECHECK_INTERVAL_S:
                     last_check = time.monotonic()
                     try:
+                        check_device_policy(args.rex)
                         verify_owner_only(args.devtunnel, args.tunnel_id, args.port)
                         failures = 0
                     except PermissionError as exc:
-                        append_bounded_log(log_path, f"periodic ACL violation: {exc}")
-                        update(running=False, ready=False, last_error=f"acl_violation: {exc}")
+                        append_bounded_log(log_path, f"periodic policy/ACL violation: {exc}")
+                        update(running=False, ready=False, last_error=f"policy_violation: {exc}")
                         stop_flag.set()
                         terminate_pid(proc.pid)
                         return
@@ -896,7 +935,11 @@ def cmd_connect_daemon(args: argparse.Namespace) -> int:
 
 
 def cmd_share(args: argparse.Namespace) -> dict[str, Any]:
-    devtunnel_bin = find_devtunnel(args.devtunnel)
+    devtunnel_bin, rex_bin = find_devtunnel(args.devtunnel), find_rex(args.rex)
+    try:
+        check_device_policy(rex_bin)
+    except PermissionError as exc:
+        return {"ok": False, "error": "policy_denied", "message": str(exc)}
     auth = check_auth(devtunnel_bin)
     if not auth["authenticated"]:
         return {"ok": False, "error": "auth_required", "message": AUTH_REQUIRED_MSG}
@@ -922,7 +965,7 @@ def cmd_share(args: argparse.Namespace) -> dict[str, Any]:
         })
         pid = spawn_detached([
             sys.executable, str(Path(__file__).resolve()), "_serve-daemon",
-            "--devtunnel", devtunnel_bin, "--tunnel-id", tid, "--port", str(port),
+            "--devtunnel", devtunnel_bin, "--rex", rex_bin, "--tunnel-id", tid, "--port", str(port),
             "--transport", args.transport, "--socket", args.socket,
         ])
         st["pid"] = pid
@@ -1107,12 +1150,18 @@ def cmd_status(args: argparse.Namespace) -> dict[str, Any]:
             except Exception:
                 pass
 
+    try:
+        dp: dict[str, Any] = check_device_policy(rex_bin)
+    except PermissionError as exc:
+        dp = {"supported": True, "allowed": False, "error": str(exc)}
+
     return {
         "ok": True,
         "authenticated": auth["authenticated"],
         "user": auth["user"],
         "devtunnel_exists": bool(shutil.which(devtunnel_bin) or Path(devtunnel_bin).exists()),
         "rex_exists": bool(shutil.which(rex_bin) or Path(rex_bin).exists()),
+        "device_policy": dp,
         "state_dir": str(sd),
         "host": {
             "sharing": host_alive,
@@ -1163,6 +1212,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_sd = sub.add_parser("_serve-daemon")
     p_sd.add_argument("--devtunnel", required=True)
+    p_sd.add_argument("--rex", required=True)
     p_sd.add_argument("--tunnel-id", required=True)
     p_sd.add_argument("--port", type=int, required=True)
     p_sd.add_argument("--transport", required=True, choices=["unix", "pipe"])
