@@ -421,7 +421,7 @@ function M.setup(opts)
     run = function(ctx, args)
       local st = run_helper({ "status", "--fast" }, 15)
       if not is_interactive_ui(ctx) then return st end
-      local items = {}
+      local items, endpoints = {}, {}
       local acct = st.authenticated and (st.user or "Signed in") or "Not signed in"
       table.insert(items, { id = "acct", title = "Account", detail = acct })
       local h = st.host or {}
@@ -436,8 +436,10 @@ function M.setup(opts)
       else
         for _, c in ipairs(conns) do
           local ep = c.local_port and ("http://127.0.0.1:" .. tostring(c.local_port)) or "Disconnected"
+          local id = "conn:" .. c.tunnel_id
+          if c.local_port then endpoints[id] = ep end
           table.insert(items, {
-            id = "conn:" .. tostring(ep),
+            id = id,
             title = c.name or c.tunnel_id,
             detail = ep,
           })
@@ -447,8 +449,8 @@ function M.setup(opts)
       local dp_detail = dp.supported and (dp.allowed and "Allowed" or (dp.error or "Blocked")) or "Rex 1.0.2+ only"
       table.insert(items, { id = "dp", title = "Device Policy", detail = dp_detail })
       local picked = rex.ui.pick{ title = "Dev Tunnels", placeholder = "Enter copies URL", items = items }
-      if type(picked) == "string" and picked:match("^conn:http://") then
-        show_copy_dialog(ctx, picked:sub(6))
+      if endpoints[picked] then
+        show_copy_dialog(ctx, endpoints[picked])
       end
       return st
     end,
