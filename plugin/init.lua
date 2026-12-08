@@ -197,22 +197,42 @@ function M.setup(opts)
     end
   end
 
+  local function copy_to_clipboard(text)
+    if not text or text == "" then return false end
+    local candidates = IS_WINDOWS
+      and { { "clip.exe" } }
+      or { { "/usr/bin/pbcopy" }, { "wl-copy" }, { "xclip", "-selection", "clipboard" } }
+    for _, argv in ipairs(candidates) do
+      local r = rex.exec(argv, { stdin = text, timeout = 5 })
+      if r and r.ok then return true end
+    end
+    return false
+  end
+
+  local function is_interactive_ui(ctx)
+    local o = ctx and ctx.origin
+    return o == "palette" or o == "key"
+  end
+
   local function try_gui_host_action(ctx, action, label)
-    if not ctx or not ctx.client_id or not label or label == "" then return false end
-    local ok, res, err = pcall(rex.call, "client.perform", {
+    if not ctx or not ctx.client_id then return false end
+    local params = {
       client_id = ctx.client_id,
       action = action,
-      args = { host = label },
       timeout_ms = 5000,
-    })
+    }
+    if label and label ~= "" then
+      params.args = { host = label }
+    end
+    local ok, res, err = pcall(rex.call, "client.perform", params)
     return ok and res ~= nil and err == nil
   end
 
   rex.action{
     name = "devtunnel_share",
-    title = "Dev Tunnel: Share This Computer",
+    title = "Microsoft Dev Tunnels: Share This Computer",
     description = "Share this Rex server over a private, owner-only Microsoft Dev Tunnel.",
-    category = "Dev Tunnel",
+    category = "Microsoft Dev Tunnels",
     args = { name = "string?", port = "number?" },
     run = function(ctx, args)
       assert_local_context(ctx)
@@ -229,15 +249,28 @@ function M.setup(opts)
       local res = run_helper(cmd, 35)
       if res.error == "auth_required" then return prompt_sign_in() end
       if not res.ok then error("devtunnel: " .. (res.message or "share failed"), 0) end
+      local display_name = res.name or "this computer"
+      local user_part = res.user and (" as " .. res.user) or ""
+      res.message = "Sharing '" .. display_name .. "'" .. user_part .. ". On your other computer, run 'Microsoft Dev Tunnels: Connect to a Computer…'."
+      if is_interactive_ui(ctx) then
+        rex.ui.pick{
+          title = "Sharing '" .. display_name .. "'",
+          placeholder = "Press Escape to close",
+          items = {
+            { id = "ok", title = "Online" .. user_part, detail = "Port " .. tostring(res.port) },
+            { id = "next", title = "Next step", detail = "Run 'Microsoft Dev Tunnels: Connect to a Computer…' on your other Mac" },
+          },
+        }
+      end
       return res
     end,
   }
 
   rex.action{
     name = "devtunnel_stop_share",
-    title = "Dev Tunnel: Stop Sharing This Computer",
+    title = "Microsoft Dev Tunnels: Stop Sharing This Computer",
     description = "Stop sharing this Rex server and close its local bridge.",
-    category = "Dev Tunnel",
+    category = "Microsoft Dev Tunnels",
     args = { delete_tunnel = "boolean?" },
     run = function(ctx, args)
       local cmd = { "unshare" }
@@ -250,9 +283,9 @@ function M.setup(opts)
 
   rex.action{
     name = "devtunnel_connect",
-    title = "Dev Tunnel: Connect to a Computer…",
-    description = "List your Rex computers over Dev Tunnels and connect to one.",
-    category = "Dev Tunnel",
+    title = "Microsoft Dev Tunnels: Connect to a Computer…",
+    description = "List your Rex computers over Microsoft Dev Tunnels and connect to one.",
+    category = "Microsoft Dev Tunnels",
     args = { tunnel_id = "string?", name = "string?" },
     run = function(ctx, args)
       assert_local_context(ctx)
@@ -263,7 +296,13 @@ function M.setup(opts)
         if not listing.ok then error("devtunnel: " .. (listing.message or "failed to list machines"), 0) end
         local machines = listing.machines or {}
         if #machines == 0 then
-          return { ok = false, note = "No other Rex computers found. Run 'Dev Tunnel: Share This Computer' on the host first." }
+          if is_interactive_ui(ctx) then
+            rex.ui.pick{
+              title = "No shared computers found",
+              items = { { id = "none", title = "Run 'Microsoft Dev Tunnels: Share This Computer' on the host first" } },
+            }
+          end
+          return { ok = false, note = "No other Rex computers found. Run 'Microsoft Dev Tunnels: Share This Computer' on the host first." }
         end
         local by_id, items = {}, {}
         for _, m in ipairs(machines) do
@@ -289,19 +328,39 @@ function M.setup(opts)
       local rex_label = put_rex_host(label, res.endpoint, res.host_id)
       res.rex_host_label = rex_label
       res.gui_connected = try_gui_host_action(ctx, "client.host.connect", rex_label)
+      res.copied = copy_to_clipboard(res.endpoint)
+      if res.gui_connected then
+        res.message = "Connected to '" .. rex_label .. "'."
+      else
+        local clip_note = res.copied and " (copied to clipboard)" or ""
+        res.message = "Tunnel ready for '" .. rex_label .. "' at " .. tostring(res.endpoint) .. clip_note .. ". Paste into Add Remote Host once."
+        if is_interactive_ui(ctx) then
+          local next_step = rex.ui.pick{
+            title = "Tunnel ready for " .. rex_label,
+            placeholder = "Press Enter to open Add Remote Host",
+            items = {
+              { id = "add", title = "Open Add Remote Host…", detail = tostring(res.endpoint) .. clip_note },
+              { id = "done", title = "Done" },
+            },
+          }
+          if next_step == "add" then
+            res.add_host_opened = try_gui_host_action(ctx, "client.host.add", nil)
+          end
+        end
+      end
       return res
     end,
   }
 
   rex.action{
     name = "devtunnel_disconnect",
-    title = "Dev Tunnel: Disconnect from a Computer…",
+    title = "Microsoft Dev Tunnels: Disconnect from a Computer…",
     description = "Stop forwarding for a computer, optionally forgetting its saved state.",
-    category = "Dev Tunnel",
+    category = "Microsoft Dev Tunnels",
     args = { tunnel_id = "string?", forget = "boolean?" },
     run = function(ctx, args)
       assert_local_context(ctx)
-      local st = run_helper({ "status" }, 15)
+      local st = run_helper({ "status", "--fast" }, 15)
       if not st.ok then error("devtunnel: " .. (st.message or "status failed"), 0) end
       local conns = st.connections or {}
       local tid, label, forget = args.tunnel_id, nil, args.forget
@@ -317,7 +376,7 @@ function M.setup(opts)
             })
           end
         end
-        if #items == 0 then return { ok = true, note = "No Dev Tunnel connections to disconnect." } end
+        if #items == 0 then return { ok = true, note = "No Microsoft Dev Tunnels connections to disconnect." } end
         tid = rex.ui.pick{ title = "Disconnect which computer?", items = items }
         if tid == nil then return end
         label = names[tid]
@@ -340,11 +399,42 @@ function M.setup(opts)
 
   rex.action{
     name = "devtunnel_status",
-    title = "Dev Tunnel: Status",
-    description = "Show sign-in state, installed tools, active tunnels, and recent errors.",
-    category = "Dev Tunnel",
+    title = "Microsoft Dev Tunnels: Status",
+    description = "Show sign-in state, active tunnels, and recent errors.",
+    category = "Microsoft Dev Tunnels",
     run = function(ctx, args)
-      return run_helper({ "status" }, 20)
+      local st = run_helper({ "status", "--fast" }, 15)
+      if not is_interactive_ui(ctx) then return st end
+      local items = {}
+      local acct = st.authenticated and (st.user or "Signed in") or "Not signed in"
+      table.insert(items, { id = "acct", title = "Account", detail = acct })
+      local h = st.host or {}
+      if h.sharing then
+        table.insert(items, { id = "host", title = "Sharing: " .. (h.name or "this computer"), detail = "Port " .. tostring(h.port) })
+      else
+        table.insert(items, { id = "host", title = "Sharing", detail = h.last_error or "Not sharing" })
+      end
+      local conns = st.connections or {}
+      if #conns == 0 then
+        table.insert(items, { id = "none", title = "Connections", detail = "None" })
+      else
+        for _, c in ipairs(conns) do
+          local ep = c.local_port and ("http://127.0.0.1:" .. tostring(c.local_port)) or "Disconnected"
+          table.insert(items, {
+            id = "conn:" .. tostring(ep),
+            title = c.name or c.tunnel_id,
+            detail = ep,
+          })
+        end
+      end
+      local dp = st.device_policy or {}
+      local dp_detail = dp.supported and (dp.allowed and "Allowed" or (dp.error or "Blocked")) or "Rex 1.0.2+ only"
+      table.insert(items, { id = "dp", title = "Device Policy", detail = dp_detail })
+      local picked = rex.ui.pick{ title = "Microsoft Dev Tunnels", placeholder = "Enter copies URL", items = items }
+      if type(picked) == "string" and picked:match("^conn:http://") then
+        copy_to_clipboard(picked:sub(6))
+      end
+      return st
     end,
   }
 end

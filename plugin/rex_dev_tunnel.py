@@ -1013,10 +1013,6 @@ def cmd_unshare(args: argparse.Namespace) -> dict[str, Any]:
 
 def cmd_list_machines(args: argparse.Namespace) -> dict[str, Any]:
     devtunnel_bin = find_devtunnel(args.devtunnel)
-    auth = check_auth(devtunnel_bin)
-    if not auth["authenticated"]:
-        return {"ok": False, "error": "auth_required", "message": AUTH_REQUIRED_MSG}
-
     r = run_cli([devtunnel_bin, "list", "--labels", REX_LABEL, "-j"], timeout=20)
     if r.returncode != 0:
         err = (r.stderr or r.stdout).strip()
@@ -1044,7 +1040,7 @@ def cmd_list_machines(args: argparse.Namespace) -> dict[str, Any]:
             "host_id": saved.get("host_id"),
         })
     machines.sort(key=lambda m: (not m["online"], not m["connected"], m["name"].lower(), m["tunnel_id"]))
-    return {"ok": True, "user": auth["user"], "machines": machines}
+    return {"ok": True, "machines": machines}
 
 
 def cmd_connect(args: argparse.Namespace) -> dict[str, Any]:
@@ -1140,7 +1136,7 @@ def cmd_status(args: argparse.Namespace) -> dict[str, Any]:
         })
 
     stray: list[dict[str, Any]] = []
-    if auth["authenticated"]:
+    if auth["authenticated"] and not getattr(args, "fast", False):
         r = run_cli([devtunnel_bin, "list", "-j"], timeout=20)
         if r.returncode == 0:
             try:
@@ -1208,7 +1204,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_disc.add_argument("--all", action="store_true", default=False)
     p_disc.add_argument("--forget", action="store_true", default=False)
 
-    sub.add_parser("status")
+    p_st = sub.add_parser("status")
+    p_st.add_argument("--fast", action="store_true", default=False)
 
     p_sd = sub.add_parser("_serve-daemon")
     p_sd.add_argument("--devtunnel", required=True)
