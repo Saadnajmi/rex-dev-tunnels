@@ -1,0 +1,64 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      matrix:
+        os: [macos-latest, ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+      - name: Run behavioral tests
+        run: python -X dev -m unittest discover -s tests -v
+      - name: Test install.sh and uninstall (POSIX)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          TD="$(mktemp -d)"
+          trap 'rm -rf "$TD"' EXIT
+          mkdir -p "$TD/rex"
+          printf 'require("tailcat")\nrequire("devtunnel")\n' > "$TD/rex/init.lua"
+          XDG_CONFIG_HOME="$TD" ./install.sh
+          XDG_CONFIG_HOME="$TD" ./install.sh
+          test "$(grep -c '>>> devtunnel >>>' "$TD/rex/init.lua")" -eq 1
+          ! grep -q 'require("devtunnel")' "$TD/rex/init.lua"
+          grep -q 'require("tailcat")' "$TD/rex/init.lua"
+          test -f "$TD/rex/plugins/devtunnel/init.lua"
+          XDG_CONFIG_HOME="$TD" ./install.sh --uninstall
+          ! grep -q 'devtunnel' "$TD/rex/init.lua"
+          grep -q 'require("tailcat")' "$TD/rex/init.lua"
+          test ! -e "$TD/rex/plugins/devtunnel"
+      - name: Test install.ps1 and uninstall (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $td = Join-Path $env:RUNNER_TEMP "rex-inst-test"
+          New-Item -ItemType Directory -Force -Path (Join-Path $td "rex") | Out-Null
+          $env:APPDATA = $td
+          $init = Join-Path $td "rex\init.lua"
+          Set-Content -Path $init -Value "require(`"tailcat`")`nrequire(`"devtunnel`")" -NoNewline
+          .\install.ps1
+          .\install.ps1
+          $content = Get-Content -Path $init -Raw
+          if (([regex]::Matches($content, ">>> devtunnel >>>")).Count -ne 1) { throw "duplicate managed block" }
+          if ($content -match 'require\("devtunnel"\)') { throw "legacy require not stripped" }
+          if ($content -notmatch 'require\("tailcat"\)') { throw "existing config lost" }
+          if (-not (Test-Path (Join-Path $td "rex\plugins\devtunnel\init.lua"))) { throw "plugin missing" }
+          .\install.ps1 -Uninstall
+          $after = Get-Content -Path $init -Raw
+          if ($after -match "devtunnel") { throw "devtunnel not removed" }
+          if ($after -notmatch 'require\("tailcat"\)') { throw "existing config lost on uninstall" }
+          if (Test-Path (Join-Path $td "rex\plugins\devtunnel")) { throw "plugin dir not removed" }
