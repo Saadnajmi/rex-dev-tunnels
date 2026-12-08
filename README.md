@@ -1,4 +1,4 @@
-# rex-devtunnel
+# rex-dev-tunnels
 
 Connect [Rex](https://rex.superlogical.com) across your computers through [Microsoft Dev Tunnels](https://learn.microsoft.com/en-us/azure/developer/dev-tunnels/overview) using your Entra ID or Microsoft account. You do not need to open firewall ports or copy IP addresses.
 

@@ -1,6 +1,6 @@
 # Threat model
 
-This note describes what `rex-devtunnel` protects against and what it does not protect against.
+This note describes what `rex-dev-tunnels` protects against and what it does not protect against.
 
 ## What is protected
 

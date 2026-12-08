@@ -30,7 +30,7 @@ if [[ "${1:-}" == "--uninstall" ]]; then
   rm -rf "$PLUGIN_DIR" "$CONFIG_DIR/devtunnel.lua"
   rm -f "$CONFIG_DIR/devtunnel/rex_dev_tunnel.py" "$CONFIG_DIR/devtunnel/bench.py" "$CONFIG_DIR/devtunnel/serve.sh" "$CONFIG_DIR/devtunnel/bridge.py"
   command -v rex >/dev/null 2>&1 && rex config reload >/dev/null 2>&1 || true
-  echo "Uninstalled rex-devtunnel from $CONFIG_DIR"
+  echo "Uninstalled rex-dev-tunnels from $CONFIG_DIR"
   echo "State and cloud tunnels were left intact in $CONFIG_DIR/devtunnel (delete tunnels with: devtunnel delete <id>)."
   exit 0
 fi
@@ -62,12 +62,12 @@ strip_managed_block
 {
   [[ -s "$INIT_LUA" ]] && printf '\n'
   printf '%s\n' "$START_MARK"
-  printf '%s\n' "-- Managed by rex-devtunnel install.sh; ./install.sh --uninstall removes it."
+  printf '%s\n' "-- Managed by rex-dev-tunnels install.sh; ./install.sh --uninstall removes it."
   printf 'dofile("%s/init.lua").setup({})\n' "$PLUGIN_DIR"
   printf '%s\n' "$END_MARK"
 } >> "$INIT_LUA"
 
 command -v rex >/dev/null 2>&1 && rex config reload >/dev/null 2>&1 || true
 
-echo "Installed rex-devtunnel into $PLUGIN_DIR"
+echo "Installed rex-dev-tunnels into $PLUGIN_DIR"
 echo "Sign in with: devtunnel user login -e"

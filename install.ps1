@@ -53,7 +53,7 @@ if ($Uninstall) {
   Remove-ManagedBlock
   Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $PluginDir
   Remove-Item -Force -ErrorAction SilentlyContinue (Join-Path $ConfigDir "devtunnel.lua")
-  Write-Host "Uninstalled rex-devtunnel from $ConfigDir"
+  Write-Host "Uninstalled rex-dev-tunnels from $ConfigDir"
   exit 0
 }
 
@@ -72,9 +72,9 @@ Remove-Item -Force -ErrorAction SilentlyContinue (Join-Path $ConfigDir "devtunne
 Remove-ManagedBlock
 $existing = if (Test-Path $InitLua) { [System.IO.File]::ReadAllText($InitLua, $Utf8NoBom) } else { "" }
 $luaPath = (Join-Path $PluginDir "init.lua").Replace("\", "\\")
-$block = $StartMark + [Environment]::NewLine + "-- Managed by rex-devtunnel install.ps1; .\install.ps1 -Uninstall removes it." + [Environment]::NewLine + "dofile(`"$luaPath`").setup({})" + [Environment]::NewLine + $EndMark + [Environment]::NewLine
+$block = $StartMark + [Environment]::NewLine + "-- Managed by rex-dev-tunnels install.ps1; .\install.ps1 -Uninstall removes it." + [Environment]::NewLine + "dofile(`"$luaPath`").setup({})" + [Environment]::NewLine + $EndMark + [Environment]::NewLine
 $sep = if ($existing.Length -gt 0 -and -not $existing.EndsWith("`n")) { [Environment]::NewLine } else { "" }
 [System.IO.File]::WriteAllText($InitLua, $existing + $sep + $block, $Utf8NoBom)
 
-Write-Host "Installed rex-devtunnel into $PluginDir"
+Write-Host "Installed rex-dev-tunnels into $PluginDir"
 Write-Host "Sign in with: devtunnel user login -e"
