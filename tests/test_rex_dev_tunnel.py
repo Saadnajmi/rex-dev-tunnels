@@ -1,0 +1,225 @@
+#!/usr/bin/env python3
+"""Behavioral test suite for plugin/rex_dev_tunnel.py (cross-platform: macOS, Linux, Windows)."""
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+from unittest import mock
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO_ROOT / "plugin"))
+
+import rex_dev_tunnel as rexdt  # noqa: E402
+
+
+BANNER_PREFIX = """Welcome to dev tunnels!
+CLI version: 1.0.2115+e16833f284
+
+By using the software, you agree to
+  - the dev tunnels License Terms: https://aka.ms/devtunnels/tos
+  - the Microsoft Privacy Statement: https://privacy.microsoft.com/privacystatement
+
+Report issues on GitHub: https://aka.ms/devtunnels/issues
+Use 'devtunnel --help' to see available commands or visit: https://aka.ms/devtunnels/docs
+
+"""
+
+
+class TestBannerSafeJson(unittest.TestCase):
+    def test_decodes_clean_json(self) -> None:
+        raw = '{"tunnel": {"tunnelId": "cool-lake-12345.usw2"}}'
+        self.assertEqual(rexdt.decode_devtunnel_json(raw)["tunnel"]["tunnelId"], "cool-lake-12345.usw2")
+
+    def test_decodes_banner_prefixed_json(self) -> None:
+        raw = BANNER_PREFIX + '{\n  "tunnels": [\n    {"tunnelId": "abc.usw2", "hostConnections": 1}\n  ]\n}\n'
+        parsed = rexdt.decode_devtunnel_json(raw)
+        self.assertEqual(len(parsed["tunnels"]), 1)
+        self.assertEqual(parsed["tunnels"][0]["tunnelId"], "abc.usw2")
+
+    def test_decodes_banner_with_trailing_notes(self) -> None:
+        raw = BANNER_PREFIX + '{"accessControlEntries": []}\nDone.\n'
+        self.assertEqual(rexdt.decode_devtunnel_json(raw), {"accessControlEntries": []})
+
+    def test_rejects_empty_or_non_json(self) -> None:
+        with self.assertRaises(ValueError):
+            rexdt.decode_devtunnel_json("", stderr="Unauthorized")
+        with self.assertRaises(ValueError):
+            rexdt.decode_devtunnel_json(BANNER_PREFIX + "No tunnels found.\n")
+
+
+class TestFailClosedAclValidation(unittest.TestCase):
+    def test_owner_only_empty_entries_passes(self) -> None:
+        rexdt.validate_acl_payload({"accessControlEntries": []}, "tunnel")
+
+    def test_anonymous_or_org_entry_fails_closed(self) -> None:
+        with self.assertRaises(PermissionError):
+            rexdt.validate_acl_payload(
+                {"accessControlEntries": [{"type": "Anonymous", "scopes": ["connect"]}]},
+                "tunnel",
+            )
+        with self.assertRaises(PermissionError):
+            rexdt.validate_acl_payload(
+                {"accessControlEntries": [{"type": "Organizations", "subjects": ["tenant-1"]}]},
+                "port",
+            )
+
+    def test_missing_or_malformed_acl_fails_closed(self) -> None:
+        for bad in ({}, {"accessControlEntries": None}, {"accessControlEntries": "owner"}, ["bad"]):
+            with self.assertRaises(PermissionError):
+                rexdt.validate_acl_payload(bad, "tunnel")
+
+    def test_verify_owner_only_rejects_leaked_port_acl(self) -> None:
+        def fake_run(argv: list[str], timeout: float = 15.0) -> subprocess.CompletedProcess[str]:
+            if argv[1] == "show":
+                return subprocess.CompletedProcess(
+                    argv, 0, stdout='{"tunnel": {"ports": [{"portNumber": 17397}]}}', stderr=""
+                )
+            if "-p" in argv:
+                return subprocess.CompletedProcess(
+                    argv, 0, stdout='{"accessControlEntries": [{"type": "Anonymous"}]}', stderr=""
+                )
+            return subprocess.CompletedProcess(
+                argv, 0, stdout=BANNER_PREFIX + '{"accessControlEntries": []}', stderr=""
+            )
+
+        with mock.patch.object(rexdt, "run_cli", side_effect=fake_run):
+            with self.assertRaises(PermissionError):
+                rexdt.verify_owner_only("devtunnel", "tid.usw2", 17397)
+
+    def test_validate_single_port_rejects_extra_or_malformed_ports(self) -> None:
+        rexdt.validate_single_port({"tunnel": {"ports": [{"portNumber": 17397}]}}, 17397)
+        with self.assertRaises(PermissionError):
+            rexdt.validate_single_port(
+                {"tunnel": {"ports": [{"portNumber": 17397}, {"portNumber": 8080}]}},
+                17397,
+            )
+        with self.assertRaises(PermissionError):
+            rexdt.validate_single_port({"not_tunnel": {}}, 17397)
+
+    def test_saved_tunnel_replaces_old_port_when_default_port_busy(self) -> None:
+        ports = [17397]
+
+        def fake_run(argv: list[str], timeout: float = 15.0) -> subprocess.CompletedProcess[str]:
+            if argv[1] == "show":
+                payload = {"tunnel": {"ports": [{"portNumber": p} for p in ports]}}
+                return subprocess.CompletedProcess(argv, 0, stdout=json.dumps(payload), stderr="")
+            if argv[1:3] == ["port", "delete"]:
+                p = int(argv[argv.index("-p") + 1])
+                if p in ports:
+                    ports.remove(p)
+                return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
+            if argv[1:3] == ["port", "create"]:
+                p = int(argv[argv.index("-p") + 1])
+                if p not in ports:
+                    ports.append(p)
+                return subprocess.CompletedProcess(argv, 0, stdout="{}", stderr="")
+            if argv[1:3] == ["access", "list"]:
+                return subprocess.CompletedProcess(argv, 0, stdout='{"accessControlEntries": []}', stderr="")
+            raise AssertionError(f"unexpected CLI call: {argv}")
+
+        with mock.patch.object(rexdt, "run_cli", side_effect=fake_run):
+            tid = rexdt._ensure_host_tunnel("devtunnel", "Work Mac", 54321, "30d", "saved-tid.usw2")
+        self.assertEqual(tid, "saved-tid.usw2")
+        self.assertEqual(ports, [54321])
+
+
+class TestDynamicPortAndDestinationIdentity(unittest.TestCase):
+    def test_parse_forwarding_line_matches_expected_remote_port(self) -> None:
+        line = "SSH: Forwarding from 127.0.0.1:17398 to host port 17397."
+        self.assertEqual(rexdt.parse_forwarding_line(line, expected_remote_port=17397), 17398)
+        self.assertIsNone(rexdt.parse_forwarding_line(line, expected_remote_port=9999))
+        self.assertEqual(rexdt.parse_forwarding_line(line, expected_remote_port=None), 17398)
+
+    def test_pick_free_loopback_port_handles_eaddrinuse(self) -> None:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as holder:
+            holder.bind(("127.0.0.1", 0))
+            holder.listen(1)
+            busy_port = holder.getsockname()[1]
+            allocated = rexdt.pick_free_loopback_port(preferred=busy_port)
+            self.assertNotEqual(allocated, busy_port)
+            self.assertGreater(allocated, 0)
+
+    def test_destination_mismatch_and_missing_host_id_rejected(self) -> None:
+        fake_whoami = json.dumps({"host_id": "host-B-uuid", "instance_id": "inst-B", "account": "alice"})
+        fake_proc = subprocess.CompletedProcess(["rex"], 0, stdout=fake_whoami, stderr="")
+        with mock.patch.object(rexdt, "run_cli", return_value=fake_proc):
+            info = rexdt.verify_rex_destination("rex", 17397, expected_host_id=None)
+            self.assertEqual(info["host_id"], "host-B-uuid")
+            with self.assertRaises(RuntimeError):
+                rexdt.verify_rex_destination("rex", 17397, expected_host_id="host-A-uuid")
+
+        missing_proc = subprocess.CompletedProcess(["rex"], 0, stdout=json.dumps({"account": "alice"}), stderr="")
+        with mock.patch.object(rexdt, "run_cli", return_value=missing_proc):
+            with self.assertRaises(RuntimeError):
+                rexdt.verify_rex_destination("rex", 17397, expected_host_id="host-A-uuid")
+
+
+class TestBridgeAndLifecycle(unittest.TestCase):
+    def test_detached_process_spawn_and_clean_teardown(self) -> None:
+        pid = rexdt.spawn_detached([sys.executable, "-c", "import time; time.sleep(30)"])
+        try:
+            self.assertTrue(rexdt.pid_alive(pid))
+        finally:
+            rexdt.terminate_pid(pid, timeout=3.0)
+        deadline = time.monotonic() + 3.0
+        while time.monotonic() < deadline and rexdt.pid_alive(pid):
+            time.sleep(0.05)
+        self.assertFalse(rexdt.pid_alive(pid))
+
+    def test_bounded_log_caps_size(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            log = Path(td) / "test.log"
+            for i in range(1200):
+                rexdt.append_bounded_log(log, f"line-{i} " + ("x" * 80))
+            self.assertLessEqual(log.stat().st_size, rexdt.MAX_LOG_BYTES + 1024)
+
+    @unittest.skipIf(rexdt.is_windows(), "Unix socket bridge test runs on POSIX")
+    def test_local_bridge_tcp_to_unix_round_trip(self) -> None:
+        td = tempfile.mkdtemp(prefix="rexdt-", dir="/tmp")
+        self.addCleanup(shutil.rmtree, td, True)
+        sock_path = os.path.join(td, "e.sock")
+
+        unix_srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        unix_srv.bind(sock_path)
+        unix_srv.listen(1)
+        self.addCleanup(unix_srv.close)
+
+        def echo_once() -> None:
+            conn, _ = unix_srv.accept()
+            with conn:
+                while True:
+                    chunk = conn.recv(4096)
+                    if not chunk:
+                        break
+                    conn.sendall(chunk)
+
+        threading.Thread(target=echo_once, daemon=True).start()
+
+        port = rexdt.pick_free_loopback_port(0)
+        bridge = rexdt.LocalBridge(port, "unix", sock_path)
+        bridge.start()
+        self.addCleanup(bridge.stop)
+
+        with socket.create_connection(("127.0.0.1", port), timeout=2.0) as client:
+            client.sendall(b"hello-rex-bridge")
+            client.shutdown(socket.SHUT_WR)
+            received = b""
+            while True:
+                part = client.recv(4096)
+                if not part:
+                    break
+                received += part
+        self.assertEqual(received, b"hello-rex-bridge")
+
+
+if __name__ == "__main__":
+    unittest.main()

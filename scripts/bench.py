@@ -54,7 +54,6 @@ def rex_cmd(endpoint: str, *args: str) -> list[str]:
 
 def bench_cold_whoami(endpoint: str, runs: int) -> dict:
     cmd = rex_cmd(endpoint, "whoami", "--json")
-    # Warm up once
     r = subprocess.run(cmd, capture_output=True, text=True)
     if r.returncode != 0:
         raise RuntimeError(f"rex whoami failed on {endpoint}: {r.stderr.strip() or r.stdout.strip()}")
@@ -95,7 +94,6 @@ def bench_persistent_rtt(endpoint: str, runs: int) -> dict | None:
         else:
             return None
 
-        # Warm up connection (TCP + TLS handshake happens here, excluded from persistent RTT)
         conn.request("GET", "/", headers={"Connection": "keep-alive"})
         resp = conn.getresponse()
         resp.read()
@@ -122,7 +120,6 @@ def bench_command_and_throughput(endpoint: str, cmd_runs: int, bulk_lines: int) 
     session_name = f"rex-bench-{os.getpid()}-{int(time.time())}"
     subprocess.run(rex_cmd(endpoint, "session", "new", session_name), stdout=subprocess.DEVNULL, check=True)
     try:
-        # 1. Interactive command latency: spawn + wait for a trivial command
         cmd_times = []
         for _ in range(cmd_runs):
             t0 = time.perf_counter()
@@ -134,8 +131,7 @@ def bench_command_and_throughput(endpoint: str, cmd_runs: int, bulk_lines: int) 
             )
             cmd_times.append((time.perf_counter() - t0) * 1000.0)
 
-        # 2. Bulk output + capture throughput
-        line = "0123456789abcdef" * 4  # 64 chars + newline = 65 bytes
+        line = "0123456789abcdef" * 4
         t0 = time.perf_counter()
         res = subprocess.run(
             rex_cmd(
