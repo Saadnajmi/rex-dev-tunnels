@@ -1,12 +1,12 @@
 # rex-dev-tunnels
 
-Connect [Rex](https://rex.superlogical.com) across your computers through [Microsoft Dev Tunnels](https://learn.microsoft.com/en-us/azure/developer/dev-tunnels/overview) using your Entra ID or Microsoft account. You do not need to open firewall ports or copy IP addresses.
+Connect [Rex](https://www.superlogical.com/rex) across your computers through [Microsoft Dev Tunnels](https://learn.microsoft.com/en-us/azure/developer/dev-tunnels/overview) using your Entra ID or Microsoft account. You do not need to open firewall ports or copy IP addresses.
 
 ## Setup
 
 Install these tools on each computer first:
 
-- [Rex](https://rex.superlogical.com)
+- [Rex](https://www.superlogical.com/rex)
 - Python 3.9 or newer
 - [Microsoft Dev Tunnels CLI](https://learn.microsoft.com/en-us/azure/developer/dev-tunnels/get-started)
 	- macOS: `brew install --cask devtunnel`
