@@ -103,6 +103,42 @@ func TestDevicePolicyGate(t *testing.T) {
 	}
 }
 
+func TestDevicePolicyRemoteAccess(t *testing.T) {
+	orig := runCLI
+	t.Cleanup(func() { runCLI = orig })
+
+	tests := []struct {
+		name    string
+		policy  string
+		allowed bool
+	}{
+		{"allowed", `{"remote_access":{"allowed":true}}`, true},
+		{"denied", `{"remote_access":{"allowed":false}}`, false},
+		{"missing_allowed", `{"remote_access":{}}`, false},
+		{"null_allowed", `{"remote_access":{"allowed":null}}`, false},
+		{"non_boolean_allowed", `{"remote_access":{"allowed":"true"}}`, false},
+		{"non_object_remote_access", `{"remote_access":true}`, false},
+		{"legacy_denied", `{"allow_remote_access":false,"remote_access":{"allowed":true}}`, false},
+		{"invalid_legacy", `{"allow_remote_access":"false","remote_access":{"allowed":true}}`, false},
+		{"wrapped_legacy_denied", `{"policy":{"allow_remote_access":false},"remote_access":{"allowed":true}}`, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			runCLI = func(_ []string, _ time.Duration) CLIResult {
+				return CLIResult{ExitCode: 0, Stdout: tt.policy}
+			}
+			res, err := checkDevicePolicy("rex")
+			if tt.allowed {
+				if err != nil || !res.Supported || !res.Allowed {
+					t.Fatalf("expected remote access allowed, got %+v %v", res, err)
+				}
+			} else if !errors.Is(err, ErrACLViolation) || !res.Supported || res.Allowed {
+				t.Fatalf("expected remote access denied, got %+v %v", res, err)
+			}
+		})
+	}
+}
+
 func TestFailClosedACLAndSinglePort(t *testing.T) {
 	if err := validateACLPayload(map[string]any{"accessControlEntries": []any{}}, "tunnel"); err != nil {
 		t.Fatalf("owner-only ACL should pass: %v", err)

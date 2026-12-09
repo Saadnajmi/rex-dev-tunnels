@@ -289,13 +289,18 @@ func checkDevicePolicy(rexBin string) (DevicePolicyResult, error) {
 			}
 		}
 	}
+	if allowRemote == nil {
+		if remote, ok := data["remote_access"].(map[string]any); ok {
+			allowRemote = remote["allowed"]
+		}
+	}
 	b, isBool := allowRemote.(bool)
 	if isBool && !b {
 		msg := "remote access is disabled by this machine's Rex device policy"
 		return DevicePolicyResult{Supported: true, Allowed: false, Error: msg}, fmt.Errorf("%w: %s", ErrACLViolation, msg)
 	}
 	if !isBool || !b {
-		msg := "Rex device policy output is missing boolean allow_remote_access (fail closed)"
+		msg := "Rex device policy output is missing boolean allow_remote_access or remote_access.allowed (fail closed)"
 		return DevicePolicyResult{Supported: true, Allowed: false, Error: msg}, fmt.Errorf("%w: %s", ErrACLViolation, msg)
 	}
 	return DevicePolicyResult{Supported: true, Allowed: true, Policy: data}, nil
