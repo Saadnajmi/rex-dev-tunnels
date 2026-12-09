@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -31,6 +32,7 @@ func TestMain(m *testing.M) {
 	if os.Getenv("REX_DEVTUNNEL_TEST_PROCESS") == "1" && len(os.Args) > 1 {
 		switch os.Args[1] {
 		case "stale-connector":
+			fmt.Println("fixture-ready")
 			time.Sleep(time.Minute)
 			os.Exit(0)
 		case "_connect-daemon":
@@ -492,26 +494,67 @@ func TestReconnectUpdatesOnlyTheExistingPinnedEndpoint(t *testing.T) {
 	}
 }
 
+func startCachedConnector(t *testing.T) int {
+	t.Helper()
+	t.Setenv("REX_DEVTUNNEL_TEST_PROCESS", "1")
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(exe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	name := "rex-dev-tunnel-fixture"
+	if runtime.GOOS == "windows" {
+		name += ".exe"
+	}
+	fixture := filepath.Join(t.TempDir(), name)
+	if err := os.WriteFile(fixture, data, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	child := exec.Command(fixture, "stale-connector")
+	configureChildCmd(child)
+	stdout, err := child.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	child.Stderr = os.Stderr
+	if err := child.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = child.Process.Kill()
+		_ = child.Wait()
+	})
+	ready := make(chan error, 1)
+	go func() {
+		line, err := bufio.NewReader(stdout).ReadString('\n')
+		if err == nil && strings.TrimSpace(line) != "fixture-ready" {
+			err = fmt.Errorf("unexpected fixture startup: %q", line)
+		}
+		ready <- err
+	}()
+	select {
+	case err := <-ready:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("connector fixture did not become ready")
+	}
+	if !isHelperPID(child.Process.Pid) {
+		t.Fatal("running fixture was not recognized as a plugin helper")
+	}
+	return child.Process.Pid
+}
+
 func TestConnectReplacesOnlyAnUnusableCachedConnector(t *testing.T) {
 	for _, healthy := range []bool{true, false} {
 		t.Run(fmt.Sprint(healthy), func(t *testing.T) {
 			sd := t.TempDir()
 			t.Setenv("REX_DEVTUNNEL_STATE_DIR", sd)
-			t.Setenv("REX_DEVTUNNEL_TEST_PROCESS", "1")
-			exe, err := os.Executable()
-			if err != nil {
-				t.Fatal(err)
-			}
-			child := exec.Command(exe, "stale-connector")
-			configureChildCmd(child)
-			if err := child.Start(); err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(func() {
-				_ = child.Process.Kill()
-				_ = child.Wait()
-			})
-			pid := child.Process.Pid
+			pid := startCachedConnector(t)
 			if err := saveClientsState(sd, map[string]*ClientEntry{
 				"studio.tunnel": {TunnelID: "studio.tunnel", Name: "Studio", Running: true, Ready: true, PID: pid, LocalPort: 17398, Endpoint: "http://127.0.0.1:17398", HostID: "studio"},
 			}); err != nil {
@@ -636,9 +679,6 @@ func TestConnectionRecoveryGrace(t *testing.T) {
 }
 
 func TestClientStatusAndDiscoveryVerifyConnection(t *testing.T) {
-	if !isHelperPID(os.Getpid()) {
-		t.Fatal("test executable must be recognized as a plugin helper")
-	}
 	for _, tc := range []struct {
 		name      string
 		ready     bool
@@ -653,8 +693,9 @@ func TestClientStatusAndDiscoveryVerifyConnection(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			sd := t.TempDir()
 			t.Setenv("REX_DEVTUNNEL_STATE_DIR", sd)
+			pid := startCachedConnector(t)
 			if err := saveClientsState(sd, map[string]*ClientEntry{
-				"studio.tunnel": {TunnelID: "studio.tunnel", Name: "Studio", Running: true, Ready: tc.ready, PID: os.Getpid(), LocalPort: 17398, HostID: "studio"},
+				"studio.tunnel": {TunnelID: "studio.tunnel", Name: "Studio", Running: true, Ready: tc.ready, PID: pid, LocalPort: 17398, HostID: "studio"},
 			}); err != nil {
 				t.Fatal(err)
 			}
