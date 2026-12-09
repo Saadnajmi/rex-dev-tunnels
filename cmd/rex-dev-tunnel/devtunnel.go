@@ -18,11 +18,13 @@ import (
 )
 
 const (
-	defaultPort          = 17397
-	defaultExpiration    = "30d"
-	rexLabel             = "rex"
-	aclRecheckInterval   = 5 * time.Minute
-	maxLogBytes          = 65536
+	defaultPort              = 17397
+	defaultExpiration        = "30d"
+	rexLabel                 = "rex"
+	aclRecheckInterval       = 5 * time.Minute
+	maxLogBytes              = 65536
+	connectionHealthInterval = 5 * time.Second
+	connectionRecoveryGrace  = 30 * time.Second
 )
 
 var forbiddenFlags = map[string]bool{
@@ -165,6 +167,18 @@ func looksLikeAuthError(text string) bool {
 		}
 	}
 	return false
+}
+
+func tunnelAuthenticationFailed(bin, tunnelID, logPath string) bool {
+	// Session-level auth errors do not establish that the account's credentials expired.
+	r := runCLI([]string{bin, "show", tunnelID, "-j"}, 15*time.Second)
+	if r.ExitCode == 0 {
+		appendBoundedLog(logPath, "fresh tunnel access succeeded after session authentication error; retrying")
+		return false
+	}
+	detail := strings.TrimSpace(firstNonEmpty(r.Stderr, r.Stdout))
+	appendBoundedLog(logPath, fmt.Sprintf("fresh tunnel access check failed (exit %d): %s", r.ExitCode, detail))
+	return looksLikeAuthError(detail)
 }
 
 // decodeDevtunnelJSON decodes JSON from `devtunnel ... -j`, tolerating any leading
@@ -458,8 +472,12 @@ type DestinationInfo struct {
 }
 
 func verifyRexDestination(rexBin string, port int, expectedHostID string) (DestinationInfo, error) {
+	return verifyRexDestinationWithin(rexBin, port, expectedHostID, 10*time.Second)
+}
+
+func verifyRexDestinationWithin(rexBin string, port int, expectedHostID string, timeout time.Duration) (DestinationInfo, error) {
 	endpoint := fmt.Sprintf("http://127.0.0.1:%d", port)
-	r := runCLI([]string{rexBin, "--autostart=false", "-S", endpoint, "whoami", "--json"}, 10*time.Second)
+	r := runCLI([]string{rexBin, "--autostart=false", "--timeout", timeout.String(), "-S", endpoint, "whoami", "--json"}, timeout)
 	if r.ExitCode != 0 {
 		return DestinationInfo{}, fmt.Errorf("Rex handshake failed on %s: %s", endpoint, strings.TrimSpace(firstNonEmpty(r.Stderr, r.Stdout)))
 	}

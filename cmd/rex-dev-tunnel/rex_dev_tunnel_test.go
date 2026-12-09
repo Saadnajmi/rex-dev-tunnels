@@ -3,9 +3,11 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -24,6 +26,58 @@ Report issues on GitHub: https://aka.ms/devtunnels/issues
 Use 'devtunnel --help' to see available commands or visit: https://aka.ms/devtunnels/docs
 
 `
+
+func TestMain(m *testing.M) {
+	if os.Getenv("REX_DEVTUNNEL_TEST_PROCESS") == "1" && len(os.Args) > 1 {
+		switch os.Args[1] {
+		case "stale-connector":
+			time.Sleep(time.Minute)
+			os.Exit(0)
+		case "_connect-daemon":
+			if os.Getenv("REX_DEVTUNNEL_TEST_DAEMON") == "1" {
+				main()
+			}
+			os.Exit(0)
+		case "connect":
+			sd, _ := stateDir()
+			started := filepath.Join(sd, "mock-started")
+			offline := filepath.Join(sd, "mock-offline")
+			_, err := os.Stat(started)
+			first := os.IsNotExist(err)
+			_ = os.WriteFile(started, []byte("started"), 0o600)
+			if !first {
+				_ = os.Remove(offline)
+			}
+			fmt.Println("SSH: Forwarding from 127.0.0.1:17398 to host port 17397.")
+			if first {
+				deadline := time.Now().Add(5 * time.Second)
+				for time.Now().Before(deadline) {
+					if entry := loadClientsState(sd)["studio.tunnel"]; entry != nil && entry.Ready {
+						break
+					}
+					time.Sleep(10 * time.Millisecond)
+				}
+				_ = os.WriteFile(offline, []byte("offline"), 0o600)
+				fmt.Println("Unauthorized: client-session token refresh failed")
+				fmt.Println("Connection to client tunnel relay closed. Connection lost.")
+			}
+			time.Sleep(time.Minute)
+			os.Exit(0)
+		case "show":
+			fmt.Println(`{"tunnel":{"tunnelId":"studio.tunnel"}}`)
+			os.Exit(0)
+		case "--autostart=false":
+			sd, _ := stateDir()
+			if _, err := os.Stat(filepath.Join(sd, "mock-offline")); err == nil {
+				fmt.Fprintln(os.Stderr, "connection refused")
+				os.Exit(1)
+			}
+			fmt.Println(`{"host_id":"studio"}`)
+			os.Exit(0)
+		}
+	}
+	os.Exit(m.Run())
+}
 
 func TestBannerSafeJSON(t *testing.T) {
 	got, err := decodeDevtunnelJSON(bannerPrefix+`{"tunnels":[{"tunnelId":"abc.usw2","hostConnections":1}]}`+"\nDone.\n", "")
@@ -366,4 +420,288 @@ func TestAuthDetectionAndFileLock(t *testing.T) {
 		t.Fatal(err)
 	}
 	lk.Release()
+}
+
+func TestSessionAuthErrorRequiresFreshAuthenticationFailure(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		result CLIResult
+		failed bool
+	}{
+		{"valid-account", CLIResult{Stdout: `{"tunnel":{"tunnelId":"studio.tunnel"}}`}, false},
+		{"confirmed-unauthorized", CLIResult{ExitCode: 1, Stderr: "Unauthorized"}, true},
+		{"signed-out", CLIResult{ExitCode: 1, Stderr: "Not logged in"}, true},
+		{"service-timeout", CLIResult{ExitCode: -1, Stderr: "context deadline exceeded"}, false},
+		{"host-offline", CLIResult{ExitCode: 1, Stderr: "The tunnel or port is not found (404)."}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			orig := runCLI
+			t.Cleanup(func() { runCLI = orig })
+			runCLI = func(argv []string, _ time.Duration) CLIResult {
+				if len(argv) != 4 || argv[1] != "show" || argv[2] != "studio.tunnel" {
+					t.Fatalf("expected a fresh service query for the same tunnel, got %v", argv)
+				}
+
+				return tc.result
+			}
+			if got := tunnelAuthenticationFailed("devtunnel", "studio.tunnel", filepath.Join(t.TempDir(), "test.log")); got != tc.failed {
+				t.Fatalf("authentication failed=%v, want %v", got, tc.failed)
+			}
+		})
+	}
+}
+
+func TestReconnectUpdatesOnlyTheExistingPinnedEndpoint(t *testing.T) {
+	for _, failUpdate := range []bool{false, true} {
+		t.Run(fmt.Sprint(failUpdate), func(t *testing.T) {
+			orig := runCLI
+			t.Cleanup(func() { runCLI = orig })
+			updates := 0
+			runCLI = func(argv []string, _ time.Duration) CLIResult {
+				if argv[6] == "hosts.list" {
+					return CLIResult{Stdout: `{"hosts":[
+						{"id":"studio-entry","label":"My Studio","host_id":"studio","endpoints":["http://127.0.0.1:17398","https://other-address"]},
+						{"id":"other-entry","host_id":"other","endpoints":["http://127.0.0.1:17398"]},
+						{"id":"manual-entry","host_id":"studio","endpoints":["https://manual-address"]}
+					]}`}
+				}
+				var request struct {
+					Host struct {
+						ID        string   `json:"id"`
+						Label     string   `json:"label"`
+						Endpoints []string `json:"endpoints"`
+					} `json:"host"`
+				}
+				if err := json.Unmarshal([]byte(argv[7]), &request); err != nil {
+					t.Fatal(err)
+				}
+				if request.Host.ID != "studio-entry" || request.Host.Label != "My Studio" || strings.Join(request.Host.Endpoints, ",") != "http://127.0.0.1:17401,https://other-address" {
+					t.Fatalf("reconnect changed unrelated host data: %s", argv[7])
+				}
+				updates++
+				if failUpdate {
+					return CLIResult{ExitCode: 1, Stderr: "update rejected"}
+				}
+				return CLIResult{}
+			}
+			err := syncClientEndpoint("rex", ClientEntry{Endpoint: "http://127.0.0.1:17398", HostID: "studio"}, DestinationInfo{Endpoint: "http://127.0.0.1:17401", HostID: "studio"})
+			if (err != nil) != failUpdate || updates != 1 {
+				t.Fatalf("endpoint update count=%d, error=%v", updates, err)
+			}
+		})
+	}
+}
+
+func TestConnectReplacesOnlyAnUnusableCachedConnector(t *testing.T) {
+	for _, healthy := range []bool{true, false} {
+		t.Run(fmt.Sprint(healthy), func(t *testing.T) {
+			sd := t.TempDir()
+			t.Setenv("REX_DEVTUNNEL_STATE_DIR", sd)
+			t.Setenv("REX_DEVTUNNEL_TEST_PROCESS", "1")
+			exe, err := os.Executable()
+			if err != nil {
+				t.Fatal(err)
+			}
+			child := exec.Command(exe, "stale-connector")
+			configureChildCmd(child)
+			if err := child.Start(); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				_ = child.Process.Kill()
+				_ = child.Wait()
+			})
+			pid := child.Process.Pid
+			if err := saveClientsState(sd, map[string]*ClientEntry{
+				"studio.tunnel": {TunnelID: "studio.tunnel", Name: "Studio", Running: true, Ready: true, PID: pid, LocalPort: 17398, Endpoint: "http://127.0.0.1:17398", HostID: "studio"},
+			}); err != nil {
+				t.Fatal(err)
+			}
+			orig := runCLI
+			t.Cleanup(func() { runCLI = orig })
+			runCLI = func(argv []string, _ time.Duration) CLIResult {
+				if argv[1] == "user" {
+					return CLIResult{Stdout: "Logged in as test@example.com using Microsoft."}
+				}
+				if healthy {
+					return CLIResult{Stdout: `{"host_id":"studio"}`}
+				}
+				return CLIResult{ExitCode: 1, Stderr: "connection refused"}
+			}
+			result := cmdConnect("devtunnel", "rex", "studio.tunnel", "Studio", "", 0, time.Second)
+			if healthy {
+				if result["already_connected"] != true || !pidAlive(pid) {
+					t.Fatalf("healthy connector should be reused: %v", result)
+				}
+			} else {
+				if result["ok"] != false || result["already_connected"] == true || pidAlive(pid) {
+					t.Fatalf("dead forward must not be reused, even while its helper lives: %v", result)
+				}
+				entry := loadClientsState(sd)["studio.tunnel"]
+				if entry.HostID != "studio" || entry.PID == pid {
+					t.Fatalf("replacement must retain the identity pin: %+v", entry)
+				}
+				terminatePID(entry.PID, time.Second, true)
+			}
+		})
+	}
+}
+
+func TestDaemonRecoversWhenDisconnectedCLIStaysAlive(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("subprocess signal teardown requires POSIX")
+	}
+	sd := t.TempDir()
+	t.Setenv("REX_DEVTUNNEL_STATE_DIR", sd)
+	t.Setenv("REX_DEVTUNNEL_TEST_PROCESS", "1")
+	t.Setenv("REX_DEVTUNNEL_TEST_DAEMON", "1")
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	daemon := exec.Command(exe, "_connect-daemon", "--devtunnel", exe, "--rex", exe, "--tunnel-id", "studio.tunnel", "--expected-host-id", "studio")
+	configureChildCmd(daemon)
+	if err := daemon.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		terminatePID(daemon.Process.Pid, 3*time.Second, true)
+		_ = daemon.Wait()
+	})
+	var disconnected *ClientEntry
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		entry := loadClientsState(sd)["studio.tunnel"]
+		if entry != nil && !entry.Ready && entry.LocalPort == 0 && strings.Contains(entry.LastError, "relay closed") {
+			disconnected = entry
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if disconnected == nil || !pidAlive(disconnected.ChildPID) {
+		t.Fatal("relay loss must invalidate readiness before the hung CLI exits")
+	}
+	deadline = time.Now().Add(connectionRecoveryGrace + 25*time.Second)
+	for time.Now().Before(deadline) {
+		entry := loadClientsState(sd)["studio.tunnel"]
+		if entry != nil && entry.Ready && entry.ChildPID != disconnected.ChildPID {
+			if entry.HostID != "studio" || entry.LocalPort != 17398 || entry.LastError != "" {
+				t.Fatalf("recovery lost identity or readiness: %+v", entry)
+			}
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	log, _ := os.ReadFile(filepath.Join(sd, "connect-studio.tunnel.log"))
+	t.Fatalf("hung connector was not replaced and reverified:\n%s", log)
+}
+
+func TestConnectionRecoveryGrace(t *testing.T) {
+	broken := errors.New("connection refused")
+	for _, tc := range []struct {
+		name    string
+		checks  []error
+		wantErr bool
+	}{
+		{"hung-connector", []error{broken, broken, broken}, true},
+		{"brief-interruption", []error{broken, nil, nil}, false},
+		{"recovery-resets-grace", []error{broken, nil, broken, broken, broken}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ticks := make(chan time.Time, len(tc.checks))
+			start := time.Now()
+			for i := range tc.checks {
+				ticks <- start.Add(time.Duration(i) * time.Second)
+			}
+			close(ticks)
+			calls := 0
+			err := waitForConnectionRecovery(make(chan struct{}), ticks, 2*time.Second, func() error {
+				err := tc.checks[calls]
+				calls++
+				return err
+			})
+			if (err != nil) != tc.wantErr || calls != len(tc.checks) {
+				t.Fatalf("err=%v, checks=%d; want failure=%v after %d checks", err, calls, tc.wantErr, len(tc.checks))
+			}
+		})
+	}
+	done := make(chan struct{})
+	close(done)
+	if err := waitForConnectionRecovery(done, make(chan time.Time), time.Second, func() error {
+		t.Fatal("shutdown must not probe or restart the connector")
+		return broken
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestClientStatusAndDiscoveryVerifyConnection(t *testing.T) {
+	if !isHelperPID(os.Getpid()) {
+		t.Fatal("test executable must be recognized as a plugin helper")
+	}
+	for _, tc := range []struct {
+		name      string
+		ready     bool
+		handshake CLIResult
+		connected bool
+	}{
+		{"healthy", true, CLIResult{Stdout: `{"host_id":"studio"}`}, true},
+		{"closed-forward", true, CLIResult{ExitCode: 1, Stderr: "connection refused"}, false},
+		{"reused-port", true, CLIResult{Stdout: `{"host_id":"another-machine"}`}, false},
+		{"still-connecting", false, CLIResult{Stdout: `{"host_id":"studio"}`}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sd := t.TempDir()
+			t.Setenv("REX_DEVTUNNEL_STATE_DIR", sd)
+			if err := saveClientsState(sd, map[string]*ClientEntry{
+				"studio.tunnel": {TunnelID: "studio.tunnel", Name: "Studio", Running: true, Ready: tc.ready, PID: os.Getpid(), LocalPort: 17398, HostID: "studio"},
+			}); err != nil {
+				t.Fatal(err)
+			}
+			orig := runCLI
+			t.Cleanup(func() { runCLI = orig })
+			runCLI = func(argv []string, _ time.Duration) CLIResult {
+				switch argv[1] {
+				case "user":
+					return CLIResult{Stdout: "Logged in as test@example.com using Microsoft."}
+				case "server":
+					return CLIResult{Stdout: `{"allow_remote_access":true}`}
+				case "list":
+					return CLIResult{Stdout: `{"tunnels":[{"tunnelId":"studio.tunnel","hostConnections":1}]}`}
+				default:
+					return tc.handshake
+				}
+			}
+			status := cmdStatus("devtunnel", "rex")
+			conn := status["connections"].([]map[string]any)[0]
+			if conn["connected"] != tc.connected {
+				t.Errorf("status connected=%v, want %v", conn["connected"], tc.connected)
+			}
+			if _, ok := conn["local_port"]; ok != tc.connected {
+				t.Errorf("status advertised a port without a verified connection: %v", conn)
+			}
+			if tc.ready && !tc.connected && conn["last_error"] == nil {
+				t.Error("status must explain why a previously ready connection is unusable")
+			}
+			listing, err := json.Marshal(cmdListMachines("devtunnel", "rex", true))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var decoded struct {
+				Machines []struct {
+					Connected bool `json:"connected"`
+					LocalPort int  `json:"local_port"`
+				} `json:"machines"`
+			}
+			if err := json.Unmarshal(listing, &decoded); err != nil {
+				t.Fatal(err)
+			}
+			if len(decoded.Machines) != 1 || decoded.Machines[0].Connected != tc.connected {
+				t.Fatalf("discovery advertised the wrong connection state: %s", listing)
+			}
+			if !tc.connected && decoded.Machines[0].LocalPort != 0 {
+				t.Fatalf("discovery advertised a stale port: %s", listing)
+			}
+		})
+	}
 }

@@ -49,6 +49,80 @@ type ClientEntry struct {
 	LastError string `json:"last_error,omitempty"`
 }
 
+func clientConnectionHealth(rexBin string, entry *ClientEntry) (bool, error) {
+	if entry == nil || !entry.Running || !entry.Ready || entry.LocalPort <= 0 || !isHelperPID(entry.PID) {
+		return false, nil
+	}
+	_, err := verifyRexDestinationWithin(rexBin, entry.LocalPort, entry.HostID, 2*time.Second)
+	return err == nil, err
+}
+
+func syncClientEndpoint(rexBin string, previous ClientEntry, info DestinationInfo) error {
+	if previous.Endpoint == "" || previous.Endpoint == info.Endpoint || !strings.HasPrefix(previous.Endpoint, "http://127.0.0.1:") {
+		return nil
+	}
+	argv := []string{rexBin, "--autostart=false", "--timeout", "2s", "api", "call", "hosts.list"}
+	r := runCLI(argv, 2*time.Second)
+	if r.ExitCode != 0 {
+		return fmt.Errorf("list saved Rex hosts: %s", strings.TrimSpace(firstNonEmpty(r.Stderr, r.Stdout)))
+	}
+	var listing struct {
+		Hosts []map[string]any `json:"hosts"`
+	}
+	if err := json.Unmarshal([]byte(r.Stdout), &listing); err != nil {
+		return fmt.Errorf("parse saved Rex hosts: %w", err)
+	}
+	for _, host := range listing.Hosts {
+		if host["host_id"] != info.HostID {
+			continue
+		}
+		endpoints, _ := host["endpoints"].([]any)
+		changed := false
+		for i, endpoint := range endpoints {
+			if endpoint == previous.Endpoint {
+				endpoints[i] = info.Endpoint
+				changed = true
+			}
+		}
+		if !changed {
+			continue
+		}
+		payload, err := json.Marshal(map[string]any{"host": host})
+		if err != nil {
+			return err
+		}
+		put := append(append([]string{}, argv[:6]...), "hosts.put", string(payload))
+		r := runCLI(put, 2*time.Second)
+		if r.ExitCode != 0 {
+			return fmt.Errorf("update saved Rex host endpoint: %s", strings.TrimSpace(firstNonEmpty(r.Stderr, r.Stdout)))
+		}
+	}
+	return nil
+}
+
+func waitForConnectionRecovery(done <-chan struct{}, ticks <-chan time.Time, grace time.Duration, check func() error) error {
+	var unhealthySince time.Time
+	for {
+		select {
+		case <-done:
+			return nil
+		case now, ok := <-ticks:
+			if !ok {
+				return nil
+			}
+			if err := check(); err != nil {
+				if unhealthySince.IsZero() {
+					unhealthySince = now
+				} else if now.Sub(unhealthySince) >= grace {
+					return err
+				}
+			} else {
+				unhealthySince = time.Time{}
+			}
+		}
+	}
+}
+
 func writePrivateJSON(path string, v any) error {
 	data, err := json.MarshalIndent(v, "", "  ")
 	if err != nil {
@@ -225,18 +299,33 @@ func runServeDaemon(devtunnelBin, rexBin, tunnelID string, port int, transport, 
 
 		if _, err := checkDevicePolicy(rexBin); err != nil {
 			appendBoundedLog(logPath, "policy violation: "+err.Error())
-			updateState(func(s *HostState) { s.Running = false; s.Ready = false; s.PID = 0; s.LastError = "policy_violation: " + err.Error() })
+			updateState(func(s *HostState) {
+				s.Running = false
+				s.Ready = false
+				s.PID = 0
+				s.LastError = "policy_violation: " + err.Error()
+			})
 			return 2
 		}
 		if err := verifyOwnerOnly(devtunnelBin, tunnelID, port); err != nil {
 			if errors.Is(err, ErrACLViolation) {
 				appendBoundedLog(logPath, "ACL violation: "+err.Error())
-				updateState(func(s *HostState) { s.Running = false; s.Ready = false; s.PID = 0; s.LastError = "acl_violation: " + err.Error() })
+				updateState(func(s *HostState) {
+					s.Running = false
+					s.Ready = false
+					s.PID = 0
+					s.LastError = "acl_violation: " + err.Error()
+				})
 				return 2
 			}
 			if looksLikeAuthError(err.Error()) {
 				appendBoundedLog(logPath, "auth expired: "+err.Error())
-				updateState(func(s *HostState) { s.Running = false; s.Ready = false; s.PID = 0; s.LastError = "auth_expired: Sign in again with `devtunnel user login -e`" })
+				updateState(func(s *HostState) {
+					s.Running = false
+					s.Ready = false
+					s.PID = 0
+					s.LastError = "auth_expired: Sign in again with `devtunnel user login -e`"
+				})
 				return 3
 			}
 			// Fail closed on any inconclusive ACL check.
@@ -307,7 +396,11 @@ func runServeDaemon(devtunnelBin, rexBin, tunnelID string, port int, transport, 
 				case <-ticker.C:
 					if _, err := checkDevicePolicy(rexBin); err != nil {
 						appendBoundedLog(logPath, "periodic policy violation: "+err.Error())
-						updateState(func(s *HostState) { s.Running = false; s.Ready = false; s.LastError = "policy_violation: " + err.Error() })
+						updateState(func(s *HostState) {
+							s.Running = false
+							s.Ready = false
+							s.LastError = "policy_violation: " + err.Error()
+						})
 						stop()
 						terminatePID(childPID, 3*time.Second, false)
 						return
@@ -356,7 +449,7 @@ func runServeDaemon(devtunnelBin, rexBin, tunnelID string, port int, transport, 
 			return 0
 		default:
 		}
-		if authFailed {
+		if authFailed && tunnelAuthenticationFailed(devtunnelBin, tunnelID, logPath) {
 			updateState(func(s *HostState) {
 				s.Running = false
 				s.Ready = false
@@ -529,7 +622,7 @@ func cmdUnshare(devtunnelBin string, deleteTunnel bool) map[string]any {
 // Client discovery, connect supervisor & disconnect
 // ---------------------------------------------------------------------------
 
-func cmdListMachines(devtunnelBin string, excludeSelf bool) map[string]any {
+func cmdListMachines(devtunnelBin, rexBin string, excludeSelf bool) map[string]any {
 	auth := checkAuth(devtunnelBin)
 	if !auth.Authenticated {
 		return map[string]any{"ok": false, "error": "auth_required", "message": "Sign in with Microsoft (`devtunnel user login -e`) first."}
@@ -585,7 +678,7 @@ func cmdListMachines(devtunnelBin string, excludeSelf bool) map[string]any {
 			}
 			exp, _ := m["tunnelExpiration"].(string)
 			saved := clients[tid]
-			active := saved != nil && saved.Running && isHelperPID(saved.PID)
+			active, _ := clientConnectionHealth(rexBin, saved)
 			lp := 0
 			hid := ""
 			if saved != nil {
@@ -725,6 +818,52 @@ func runConnectDaemon(devtunnelBin, rexBin, tunnelID, expectedHostID string, rem
 			case <-childDone:
 			}
 		}()
+		monitorDone := make(chan struct{})
+		go func() {
+			defer close(monitorDone)
+			ticker := time.NewTicker(connectionHealthInterval)
+			defer ticker.Stop()
+			port := 0
+			err := waitForConnectionRecovery(childDone, ticker.C, connectionRecoveryGrace, func() error {
+				entry := loadClientsState(sd)[key]
+				if entry == nil || entry.ChildPID != childPID || entry.PID != os.Getpid() {
+					return nil
+				}
+				if entry.LocalPort > 0 {
+					port = entry.LocalPort
+				}
+				if port <= 0 {
+					return errors.New(firstNonEmpty(entry.LastError, "waiting for a verified local forward"))
+				}
+				info, err := verifyRexDestinationWithin(rexBin, port, entry.HostID, 2*time.Second)
+				if err == nil {
+					err = syncClientEndpoint(rexBin, *entry, info)
+				}
+				if err != nil || !entry.Ready || entry.Endpoint != info.Endpoint {
+					updateEntry(func(e *ClientEntry) {
+						if e.ChildPID != childPID || e.LocalPort != entry.LocalPort || e.Ready != entry.Ready {
+							return
+						}
+						if err != nil {
+							e.Ready = false
+							e.LocalPort = 0
+							e.LastError = err.Error()
+						} else {
+							e.Ready = true
+							e.LocalPort = port
+							e.Endpoint = info.Endpoint
+							e.HostID = info.HostID
+							e.LastError = ""
+						}
+					})
+				}
+				return err
+			})
+			if err != nil {
+				appendBoundedLog(logPath, "restarting unresponsive connector: "+err.Error())
+				terminatePID(childPID, 3*time.Second, false)
+			}
+		}()
 
 		authFailed := false
 		scanner := bufio.NewScanner(stdout)
@@ -734,6 +873,13 @@ func runConnectDaemon(devtunnelBin, rexBin, tunnelID, expectedHostID string, rem
 			if looksLikeAuthError(line) {
 				authFailed = true
 			}
+			if strings.Contains(strings.ToLower(line), "connection to client tunnel relay closed") {
+				updateEntry(func(e *ClientEntry) {
+					e.Ready = false
+					e.LocalPort = 0
+					e.LastError = line
+				})
+			}
 			if port, ok := parseForwardingLine(line, remotePort); ok {
 				pinned := expectedHostID
 				if pinned == "" {
@@ -742,9 +888,21 @@ func runConnectDaemon(devtunnelBin, rexBin, tunnelID, expectedHostID string, rem
 					}
 				}
 				info, err := verifyRexDestination(rexBin, port, pinned)
+				if err == nil {
+					if saved := loadClientsState(sd)[key]; saved != nil {
+						err = syncClientEndpoint(rexBin, *saved, info)
+					}
+				}
 				if err != nil {
-					appendBoundedLog(logPath, fmt.Sprintf("handshake failed on port %d: %v", port, err))
-					updateEntry(func(e *ClientEntry) { e.Ready = false; e.LocalPort = 0; e.LastError = err.Error() })
+					appendBoundedLog(logPath, fmt.Sprintf("forward verification failed on port %d: %v", port, err))
+					updateEntry(func(e *ClientEntry) {
+						e.Ready = false
+						e.LocalPort = 0
+						if info.HostID != "" {
+							e.LocalPort = port
+						}
+						e.LastError = err.Error()
+					})
 					if strings.Contains(err.Error(), "destination mismatch") || strings.Contains(err.Error(), "empty host_id") {
 						stop()
 						terminatePID(childPID, 3*time.Second, false)
@@ -766,13 +924,14 @@ func runConnectDaemon(devtunnelBin, rexBin, tunnelID, expectedHostID string, rem
 		}
 		_ = cmd.Wait()
 		close(childDone)
+		<-monitorDone
 
 		select {
 		case <-stopCh:
 			return 0
 		default:
 		}
-		if authFailed {
+		if authFailed && tunnelAuthenticationFailed(devtunnelBin, tunnelID, logPath) {
 			updateEntry(func(e *ClientEntry) {
 				e.Running = false
 				e.Ready = false
@@ -803,23 +962,35 @@ func cmdConnect(devtunnelBin, rexBin, tunnelID, name, expectedHostID string, rem
 		return map[string]any{"ok": false, "message": err.Error()}
 	}
 	key := tunnelID
-	lk, err := acquireFileLock(filepath.Join(sd, "clients.lock"))
-	if err != nil {
-		return map[string]any{"ok": false, "message": err.Error()}
-	}
-	all := loadClientsState(sd)
-	entry := all[key]
-	if entry == nil {
-		entry = &ClientEntry{TunnelID: tunnelID}
-		all[key] = entry
-	}
-	if entry.Running && entry.Ready && isHelperPID(entry.PID) && entry.LocalPort > 0 {
-		lk.Release()
-		return map[string]any{
-			"ok": true, "already_connected": true, "tunnel_id": tunnelID,
-			"name": firstNonEmpty(entry.Name, firstNonEmpty(name, tunnelID)),
-			"port": entry.LocalPort, "endpoint": entry.Endpoint, "host_id": entry.HostID, "pid": entry.PID,
+	var lk *FileLock
+	var all map[string]*ClientEntry
+	var entry *ClientEntry
+	for {
+		lk, err = acquireFileLock(filepath.Join(sd, "clients.lock"))
+		if err != nil {
+			return map[string]any{"ok": false, "message": err.Error()}
 		}
+		all = loadClientsState(sd)
+		entry = all[key]
+		if entry == nil {
+			entry = &ClientEntry{TunnelID: tunnelID}
+			all[key] = entry
+		}
+		if !entry.Running || !entry.Ready || !isHelperPID(entry.PID) || entry.LocalPort <= 0 {
+			break
+		}
+		lk.Release()
+		if connected, err := clientConnectionHealth(rexBin, entry); connected {
+			return map[string]any{
+				"ok": true, "already_connected": true, "tunnel_id": tunnelID,
+				"name": firstNonEmpty(entry.Name, firstNonEmpty(name, tunnelID)),
+				"port": entry.LocalPort, "endpoint": entry.Endpoint, "host_id": entry.HostID, "pid": entry.PID,
+			}
+		} else if err != nil {
+			appendBoundedLog(filepath.Join(sd, "connect-"+sanitizeFilename(tunnelID)+".log"), "discarding stale connection: "+err.Error())
+		}
+		// The daemon needs clients.lock to finish shutting down.
+		terminatePID(entry.PID, 3*time.Second, true)
 	}
 	var pid int
 	if entry.Running && isHelperPID(entry.PID) {
@@ -866,7 +1037,7 @@ func cmdConnect(devtunnelBin, rexBin, tunnelID, name, expectedHostID string, rem
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
 		cur := loadClientsState(sd)[key]
-		if cur != nil && cur.Ready && cur.LocalPort > 0 {
+		if connected, _ := clientConnectionHealth(rexBin, cur); connected {
 			return map[string]any{
 				"ok": true, "connected": true, "tunnel_id": tunnelID,
 				"name": name, "port": cur.LocalPort, "endpoint": cur.Endpoint,
@@ -953,22 +1124,24 @@ func cmdStatus(devtunnelBin, rexBin string) map[string]any {
 	clients := loadClientsState(sd)
 	conns := make([]map[string]any, 0, len(clients))
 	for k, v := range clients {
-		alive := v.Running && isHelperPID(v.PID)
+		connected, healthErr := clientConnectionHealth(rexBin, v)
 		tid := firstNonEmpty(v.TunnelID, k)
 		item := map[string]any{
 			"tunnel_id": tid,
-			"connected": alive && v.Ready,
+			"connected": connected,
 		}
 		if v.Name != "" {
 			item["name"] = v.Name
 		}
-		if alive && v.LocalPort > 0 {
+		if connected {
 			item["local_port"] = v.LocalPort
 		}
 		if v.HostID != "" {
 			item["host_id"] = v.HostID
 		}
-		if v.LastError != "" {
+		if healthErr != nil {
+			item["last_error"] = healthErr.Error()
+		} else if v.LastError != "" {
 			item["last_error"] = v.LastError
 		}
 		conns = append(conns, item)
@@ -1054,9 +1227,10 @@ func main() {
 	case "list-machines":
 		fs := flag.NewFlagSet(cmd, flag.ExitOnError)
 		dt := fs.String("devtunnel", globalDT, "")
+		rx := fs.String("rex", globalRex, "")
 		includeSelf := fs.Bool("include-self", false, "")
 		_ = fs.Parse(rest)
-		emitJSON(cmdListMachines(findDevtunnel(*dt), !*includeSelf))
+		emitJSON(cmdListMachines(findDevtunnel(*dt), findRex(*rx), !*includeSelf))
 
 	case "share":
 		fs := flag.NewFlagSet(cmd, flag.ExitOnError)
