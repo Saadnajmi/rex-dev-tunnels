@@ -85,7 +85,7 @@ func isHelperPID(pid int) bool {
 		return false
 	}
 	r := defaultRunCLI([]string{"ps", "-o", "command=", "-p", strconv.Itoa(pid)}, 3*time.Second)
-	return r.ExitCode == 0 && strings.Contains(r.Stdout, "rex-dev-tunnel")
+	return r.ExitCode == 0 && (strings.Contains(r.Stdout, "rex-dev-tunnel") || strings.Contains(r.Stdout, "rex_dev_tunnel.py"))
 }
 
 func terminatePID(pid int, timeout time.Duration, requireHelper bool) {
