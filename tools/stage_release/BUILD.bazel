@@ -1,0 +1,12 @@
+load("@rules_go//go:def.bzl", "go_binary")
+
+go_binary(
+    name = "stage_release",
+    srcs = ["main.go"],
+    args = [
+        "$(rlocationpaths //cmd/rex-dev-tunnel:release_all)",
+    ],
+    data = ["//cmd/rex-dev-tunnel:release_all"],
+    pure = "on",
+    visibility = ["//visibility:public"],
+)
