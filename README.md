@@ -64,6 +64,13 @@ rex do devtunnel_disconnect tunnel_id="<tunnel-id>" forget=true
 
 If your sign-in expires, Rex prompts you to sign in again in your browser.
 
+### Connection recovery
+
+Status, discovery, and Connect verify the forwarded Rex endpoint against its pinned host identity rather than trusting a running helper process.
+The client supervisor checks health every 5 seconds, clears readiness when the relay disconnects, and restarts a connector that stays unhealthy for 30 seconds, using the existing retry backoff.
+Brief interruptions can recover without replacing the connector. Session-level authentication errors are confirmed with a fresh service query before either supervisor reports expired credentials; ACL and device-policy checks still fail closed.
+If reconnection selects a different local port, the supervisor updates only existing Rex host entries with the same pinned identity and previous loopback endpoint, preserving their labels and other addresses.
+
 ## Security
 
 Read these limits before you use this plugin on a work machine:
