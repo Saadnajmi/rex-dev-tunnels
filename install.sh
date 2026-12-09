@@ -25,7 +25,7 @@ download_prebuilt() {
   expected="$(awk -v a="$asset" '$2 == a { print $1 }' "$sums")"
   actual="$( (shasum -a 256 "$tmp" 2>/dev/null || sha256sum "$tmp") | awk '{ print $1 }' )"
   [[ -n "$expected" && "$actual" == "$expected" ]] || { echo "SHA256 mismatch for $asset" >&2; exit 1; }
-  if command -v gh >/dev/null 2>&1; then
+  if command -v gh >/dev/null 2>&1 && gh auth status >/dev/null 2>&1; then
     gh attestation verify "$tmp" --repo "$REPO" >/dev/null 2>&1 || { echo "SLSA attestation failed for $asset" >&2; exit 1; }
   fi
   chmod 700 "$tmp"

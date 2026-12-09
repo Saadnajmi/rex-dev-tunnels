@@ -39,8 +39,11 @@ try {
       if (-not $expected) { throw "SHA256 entry missing for $asset" }
       if ((Get-FileHash -Algorithm SHA256 -Path $tmpBin).Hash.ToLower() -ne $expected) { throw "SHA256 mismatch for $asset" }
       if (Get-Command gh -ErrorAction SilentlyContinue) {
-        & gh attestation verify $tmpBin --repo $Repo *> $null
-        if ($LASTEXITCODE -ne 0) { throw "SLSA attestation failed for $asset" }
+        & gh auth status *> $null
+        if ($LASTEXITCODE -eq 0) {
+          & gh attestation verify $tmpBin --repo $Repo *> $null
+          if ($LASTEXITCODE -ne 0) { throw "SLSA attestation failed for $asset" }
+        }
       }
       $ready = $true
     }
