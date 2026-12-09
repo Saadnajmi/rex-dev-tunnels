@@ -29,6 +29,10 @@ download_prebuilt() {
     gh attestation verify "$tmp" --repo "$REPO" >/dev/null 2>&1 || { echo "SLSA attestation failed for $asset" >&2; exit 1; }
   fi
   chmod 700 "$tmp"
+  if [[ "$os" == "darwin" ]]; then
+    xattr -d com.apple.quarantine "$tmp" >/dev/null 2>&1 || true
+    command -v codesign >/dev/null 2>&1 && codesign --force --sign - "$tmp" >/dev/null 2>&1 || true
+  fi
   "$tmp" install --src "$SRC"
 }
 
