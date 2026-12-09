@@ -30,28 +30,7 @@ end
 
 function M.setup(opts)
   opts = opts or {}
-  local HELPER_PY = opts.helper or (plugin_dir() .. SEP .. "rex_dev_tunnel.py")
-  local cached_python = nil
-
-  local function python_cmd()
-    if cached_python then
-      local copy = {}
-      for i, v in ipairs(cached_python) do copy[i] = v end
-      return copy
-    end
-    if opts.python then
-      cached_python = type(opts.python) == "table" and opts.python or { opts.python }
-    elseif IS_WINDOWS then
-      local r = rex.exec({ "py", "-3", "--version" }, { timeout = 5 })
-      cached_python = (r and r.ok) and { "py", "-3" } or { "python" }
-    else
-      for _, p in ipairs({ "/opt/homebrew/bin/python3", "/usr/local/bin/python3", "/usr/bin/python3" }) do
-        if exists(p) then cached_python = { p } break end
-      end
-      if not cached_python then cached_python = { "python3" } end
-    end
-    return python_cmd()
-  end
+  local HELPER_BIN = opts.helper or (plugin_dir() .. SEP .. (IS_WINDOWS and "rex-dev-tunnel.exe" or "rex-dev-tunnel"))
 
   local function devtunnel_bin()
     if opts.devtunnel then return opts.devtunnel end
@@ -64,11 +43,10 @@ function M.setup(opts)
   end
 
   local function run_helper(subargs, timeout)
-    if not exists(HELPER_PY) then
-      error("devtunnel: missing helper " .. HELPER_PY .. " (run install.sh or install.ps1)", 0)
+    if not exists(HELPER_BIN) then
+      error("devtunnel: missing helper binary " .. HELPER_BIN .. " (run install.sh or install.ps1)", 0)
     end
-    local argv = python_cmd()
-    table.insert(argv, HELPER_PY)
+    local argv = { HELPER_BIN }
     if opts.devtunnel then
       table.insert(argv, "--devtunnel")
       table.insert(argv, opts.devtunnel)
@@ -78,7 +56,7 @@ function M.setup(opts)
     end
     local r, err = rex.exec(argv, { timeout = timeout or 35 })
     if r == nil then
-      error("devtunnel: could not run python (" .. tostring(err) .. "); install Python 3 or set opts.python", 0)
+      error("devtunnel: could not run " .. HELPER_BIN .. " (" .. tostring(err) .. ")", 0)
     end
     local out = trim(r.stdout)
     if out ~= "" then
@@ -422,31 +400,33 @@ function M.setup(opts)
       local st = run_helper({ "status", "--fast" }, 15)
       if not is_interactive_ui(ctx) then return st end
       local items, endpoints = {}, {}
-      local acct = st.authenticated and (st.user or "Signed in") or "Not signed in"
+      local acct = (st.authenticated and st.user and st.user ~= "") and st.user or "Not signed in"
       table.insert(items, { id = "acct", title = "Account", detail = acct })
       local h = st.host or {}
       if h.sharing then
-        table.insert(items, { id = "host", title = "Sharing", detail = (h.name or "host") .. " :" .. tostring(h.port) })
+        table.insert(items, { id = "host", title = "Sharing", detail = ((h.name and h.name ~= "") and h.name or "host") .. " :" .. tostring(h.port) })
       else
-        table.insert(items, { id = "host", title = "Sharing", detail = h.last_error or "Not sharing" })
+        local herr = (h.last_error and h.last_error ~= "") and h.last_error or "Not sharing"
+        table.insert(items, { id = "host", title = "Sharing", detail = herr })
       end
       local conns = st.connections or {}
       if #conns == 0 then
         table.insert(items, { id = "none", title = "Connections", detail = "None" })
       else
         for _, c in ipairs(conns) do
-          local ep = c.local_port and ("http://127.0.0.1:" .. tostring(c.local_port)) or "Disconnected"
-          local id = "conn:" .. c.tunnel_id
-          if c.local_port then endpoints[id] = ep end
+          local port = tonumber(c.local_port) or 0
+          local id = "conn:" .. tostring(c.tunnel_id)
+          local ep = (c.connected and port > 0) and ("http://127.0.0.1:" .. tostring(port)) or "Disconnected"
+          if c.connected and port > 0 then endpoints[id] = ep end
           table.insert(items, {
             id = id,
-            title = c.name or c.tunnel_id,
+            title = (c.name and c.name ~= "") and c.name or tostring(c.tunnel_id),
             detail = ep,
           })
         end
       end
       local dp = st.device_policy or {}
-      local dp_detail = dp.supported and (dp.allowed and "Allowed" or (dp.error or "Blocked")) or "Rex 1.0.2+ only"
+      local dp_detail = dp.supported and (dp.allowed and "Allowed" or ((dp.error and dp.error ~= "") and dp.error or "Blocked")) or "Rex 1.0.2+ only"
       table.insert(items, { id = "dp", title = "Device Policy", detail = dp_detail })
       local picked = rex.ui.pick{ title = "Dev Tunnels", placeholder = "Enter copies URL", items = items }
       if endpoints[picked] then

@@ -9,18 +9,34 @@ permissions:
   contents: read
 
 jobs:
-  test:
+  bazel-test:
     strategy:
       matrix:
         os: [macos-latest, ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
-          python-version: "3.12"
-      - name: Run behavioral tests
-        run: python -X dev -m unittest discover -s tests -v
+          path: |
+            ~/.cache/bazel-repo
+            ~/.cache/bazel-disk
+          key: bazel-${{ runner.os }}-${{ hashFiles('.bazelversion', 'MODULE.bazel.lock') }}-${{ hashFiles('**/*.go', '**/BUILD.bazel') }}
+          restore-keys: |
+            bazel-${{ runner.os }}-${{ hashFiles('.bazelversion', 'MODULE.bazel.lock') }}-
+            bazel-${{ runner.os }}-
+      - name: Configure Bazel cache
+        shell: bash
+        run: |
+          CACHE_HOME="$HOME"
+          command -v cygpath >/dev/null 2>&1 && CACHE_HOME="$(cygpath -m "$HOME")"
+          mkdir -p "$HOME/.cache/bazel-repo" "$HOME/.cache/bazel-disk"
+          printf "common --repository_cache=%s/.cache/bazel-repo\nbuild --disk_cache=%s/.cache/bazel-disk\n" "$CACHE_HOME" "$CACHE_HOME" >> .bazelrc
+      - name: Run Bazel tests
+        run: bazel test //cmd/rex-dev-tunnel:rex_dev_tunnel_test
+      - name: Cross-compile all 6 release platforms
+        if: runner.os == 'Linux'
+        run: bazel build //cmd/rex-dev-tunnel:release_all
       - name: Test install.sh and uninstall (POSIX)
         if: runner.os != 'Windows'
         shell: bash
@@ -30,12 +46,12 @@ jobs:
           trap 'rm -rf "$TD"' EXIT
           mkdir -p "$TD/rex"
           printf 'require("tailcat")\nrequire("devtunnel")\n' > "$TD/rex/init.lua"
-          XDG_CONFIG_HOME="$TD" ./install.sh
-          XDG_CONFIG_HOME="$TD" ./install.sh
+          XDG_CONFIG_HOME="$TD" ./install.sh --build-local
+          XDG_CONFIG_HOME="$TD" ./install.sh --build-local
           test "$(grep -c '>>> devtunnel >>>' "$TD/rex/init.lua")" -eq 1
           ! grep -q 'require("devtunnel")' "$TD/rex/init.lua"
           grep -q 'require("tailcat")' "$TD/rex/init.lua"
-          test -f "$TD/rex/plugins/devtunnel/init.lua"
+          test -x "$TD/rex/plugins/devtunnel/rex-dev-tunnel"
           XDG_CONFIG_HOME="$TD" ./install.sh --uninstall
           ! grep -q 'devtunnel' "$TD/rex/init.lua"
           grep -q 'require("tailcat")' "$TD/rex/init.lua"
@@ -50,13 +66,13 @@ jobs:
           $env:APPDATA = $td
           $init = Join-Path $td "rex\init.lua"
           Set-Content -Path $init -Value "require(`"tailcat`")`nrequire(`"devtunnel`")" -NoNewline
-          .\install.ps1
-          .\install.ps1
+          .\install.ps1 -BuildLocal
+          .\install.ps1 -BuildLocal
           $content = Get-Content -Path $init -Raw
           if (([regex]::Matches($content, ">>> devtunnel >>>")).Count -ne 1) { throw "duplicate managed block" }
           if ($content -match 'require\("devtunnel"\)') { throw "legacy require not stripped" }
           if ($content -notmatch 'require\("tailcat"\)') { throw "existing config lost" }
-          if (-not (Test-Path (Join-Path $td "rex\plugins\devtunnel\init.lua"))) { throw "plugin missing" }
+          if (-not (Test-Path (Join-Path $td "rex\plugins\devtunnel\rex-dev-tunnel.exe"))) { throw "binary missing" }
           .\install.ps1 -Uninstall
           $after = Get-Content -Path $init -Raw
           if ($after -match "devtunnel") { throw "devtunnel not removed" }

@@ -1,0 +1,53 @@
+load("@rules_go//go:def.bzl", "go_binary", "go_cross_binary", "go_library", "go_test")
+
+go_library(
+    name = "rex_dev_tunnel_lib",
+    srcs = [
+        "bridge.go",
+        "devtunnel.go",
+        "install.go",
+        "main.go",
+        "proc_unix.go",
+        "proc_windows.go",
+    ],
+    importpath = "github.com/Saadnajmi/rex-dev-tunnels/cmd/rex-dev-tunnel",
+    visibility = ["//visibility:private"],
+)
+
+go_binary(
+    name = "rex-dev-tunnel",
+    embed = [":rex_dev_tunnel_lib"],
+    pure = "on",
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "rex_dev_tunnel_test",
+    srcs = ["rex_dev_tunnel_test.go"],
+    embed = [":rex_dev_tunnel_lib"],
+)
+
+RELEASE_PLATFORMS = [
+    ("darwin_arm64", "rex-dev-tunnel-darwin-arm64"),
+    ("darwin_amd64", "rex-dev-tunnel-darwin-amd64"),
+    ("linux_amd64", "rex-dev-tunnel-linux-amd64"),
+    ("linux_arm64", "rex-dev-tunnel-linux-arm64"),
+    ("windows_amd64", "rex-dev-tunnel-windows-amd64.exe"),
+    ("windows_arm64", "rex-dev-tunnel-windows-arm64.exe"),
+]
+
+[
+    go_cross_binary(
+        name = out_name,
+        platform = "@rules_go//go/toolchain:" + plat,
+        target = ":rex-dev-tunnel",
+        visibility = ["//visibility:public"],
+    )
+    for plat, out_name in RELEASE_PLATFORMS
+]
+
+filegroup(
+    name = "release_all",
+    srcs = [":" + out_name for _, out_name in RELEASE_PLATFORMS],
+    visibility = ["//visibility:public"],
+)

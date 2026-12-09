@@ -1,0 +1,50 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+  id-token: write
+  attestations: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ~/.cache/bazel-repo
+            ~/.cache/bazel-disk
+          key: bazel-${{ runner.os }}-${{ hashFiles('.bazelversion', 'MODULE.bazel.lock') }}-${{ hashFiles('**/*.go', '**/BUILD.bazel') }}
+          restore-keys: |
+            bazel-${{ runner.os }}-${{ hashFiles('.bazelversion', 'MODULE.bazel.lock') }}-
+            bazel-${{ runner.os }}-
+      - name: Configure Bazel cache
+        shell: bash
+        run: |
+          CACHE_HOME="$HOME"
+          command -v cygpath >/dev/null 2>&1 && CACHE_HOME="$(cygpath -m "$HOME")"
+          mkdir -p "$HOME/.cache/bazel-repo" "$HOME/.cache/bazel-disk"
+          printf "common --repository_cache=%s/.cache/bazel-repo\nbuild --disk_cache=%s/.cache/bazel-disk\n" "$CACHE_HOME" "$CACHE_HOME" >> .bazelrc
+      - name: Build and stage 6 release binaries with Bazel
+        run: bazel run -c opt //tools/stage_release -- "$PWD/dist"
+      - name: Attest build provenance (SLSA)
+        uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a # v3
+        with:
+          subject-path: "dist/rex-dev-tunnel-*"
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/* --clobber
+          else
+            gh release create "$TAG" dist/* --title "$TAG" --generate-notes
+          fi
