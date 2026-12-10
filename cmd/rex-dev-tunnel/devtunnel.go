@@ -292,24 +292,46 @@ func checkDevicePolicy(rexBin string) (DevicePolicyResult, error) {
 		msg := fmt.Sprintf("Rex device policy output is not valid JSON object (fail closed): %v", err)
 		return DevicePolicyResult{Supported: true, Allowed: false, Error: msg}, fmt.Errorf("%w: %s", ErrACLViolation, msg)
 	}
-	allowRemote, exists := data["allow_remote_access"]
-	if !exists || allowRemote == nil {
-		for _, k := range []string{"policy", "effective"} {
-			if sub, ok := data[k].(map[string]any); ok {
-				if v, ok2 := sub["allow_remote_access"]; ok2 {
-					allowRemote = v
-					break
-				}
+	found := 0
+	checkObj := func(obj map[string]any) error {
+		if v, ok := obj["allow_remote_access"]; ok {
+			found++
+			b, isBool := v.(bool)
+			if !isBool {
+				return fmt.Errorf("Rex device policy allow_remote_access is not boolean (fail closed)")
+			}
+			if !b {
+				return fmt.Errorf("remote access is disabled by this machine's Rex device policy")
+			}
+		}
+		if raw, ok := obj["remote_access"]; ok {
+			found++
+			remote, isMap := raw.(map[string]any)
+			if !isMap {
+				return fmt.Errorf("Rex device policy remote_access is not an object (fail closed)")
+			}
+			b, isBool := remote["allowed"].(bool)
+			if !isBool {
+				return fmt.Errorf("Rex device policy remote_access.allowed is not boolean (fail closed)")
+			}
+			if !b {
+				return fmt.Errorf("remote access is disabled by this machine's Rex device policy")
+			}
+		}
+		return nil
+	}
+	if err := checkObj(data); err != nil {
+		return DevicePolicyResult{Supported: true, Allowed: false, Error: err.Error()}, fmt.Errorf("%w: %s", ErrACLViolation, err.Error())
+	}
+	for _, k := range []string{"policy", "effective"} {
+		if sub, ok := data[k].(map[string]any); ok {
+			if err := checkObj(sub); err != nil {
+				return DevicePolicyResult{Supported: true, Allowed: false, Error: err.Error()}, fmt.Errorf("%w: %s", ErrACLViolation, err.Error())
 			}
 		}
 	}
-	b, isBool := allowRemote.(bool)
-	if isBool && !b {
-		msg := "remote access is disabled by this machine's Rex device policy"
-		return DevicePolicyResult{Supported: true, Allowed: false, Error: msg}, fmt.Errorf("%w: %s", ErrACLViolation, msg)
-	}
-	if !isBool || !b {
-		msg := "Rex device policy output is missing boolean allow_remote_access (fail closed)"
+	if found == 0 {
+		msg := "Rex device policy output is missing boolean allow_remote_access or remote_access.allowed (fail closed)"
 		return DevicePolicyResult{Supported: true, Allowed: false, Error: msg}, fmt.Errorf("%w: %s", ErrACLViolation, msg)
 	}
 	return DevicePolicyResult{Supported: true, Allowed: true, Policy: data}, nil

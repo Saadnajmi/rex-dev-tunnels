@@ -159,6 +159,63 @@ func TestDevicePolicyGate(t *testing.T) {
 	}
 }
 
+func TestDevicePolicyRemoteAccess(t *testing.T) {
+	orig := runCLI
+	t.Cleanup(func() { runCLI = orig })
+
+	tests := []struct {
+		name    string
+		policy  string
+		allowed bool
+	}{
+		{"allowed", `{"remote_access":{"allowed":true}}`, true},
+		{"wrapped_allowed", `{"policy":{"remote_access":{"allowed":true}}}`, true},
+		{"denied", `{"remote_access":{"allowed":false}}`, false},
+		{"missing_allowed", `{"remote_access":{}}`, false},
+		{"null_allowed", `{"remote_access":{"allowed":null}}`, false},
+		{"non_boolean_allowed", `{"remote_access":{"allowed":"true"}}`, false},
+		{"non_object_remote_access", `{"remote_access":true}`, false},
+		{"legacy_denied", `{"allow_remote_access":false,"remote_access":{"allowed":true}}`, false},
+		{"nested_denied_overrides_legacy_true", `{"allow_remote_access":true,"remote_access":{"allowed":false}}`, false},
+		{"invalid_legacy", `{"allow_remote_access":"false","remote_access":{"allowed":true}}`, false},
+		{"wrapped_legacy_denied", `{"policy":{"allow_remote_access":false},"remote_access":{"allowed":true}}`, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			runCLI = func(_ []string, _ time.Duration) CLIResult {
+				return CLIResult{ExitCode: 0, Stdout: tt.policy}
+			}
+			res, err := checkDevicePolicy("rex")
+			if tt.allowed {
+				if err != nil || !res.Supported || !res.Allowed {
+					t.Fatalf("expected remote access allowed, got %+v %v", res, err)
+				}
+			} else if !errors.Is(err, ErrACLViolation) || !res.Supported || res.Allowed {
+				t.Fatalf("expected remote access denied, got %+v %v", res, err)
+			}
+		})
+	}
+}
+
+func TestCollectLimitsCountsTunnelsAndDetectsQuotaLogs(t *testing.T) {
+	orig := runCLI
+	t.Cleanup(func() { runCLI = orig })
+	runCLI = func(_ []string, _ time.Duration) CLIResult {
+		return CLIResult{ExitCode: 0, Stdout: `{"tunnels":[{"tunnelId":"a.usw2"},{"tunnelId":"b.usw2"}]}`}
+	}
+	sd := t.TempDir()
+	if err := os.WriteFile(filepath.Join(sd, "share.log"), []byte("[12:00:00] HTTP 429 Too Many Requests: rate limit exceeded\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	lim := collectLimits("devtunnel", sd, true)
+	if lim["tunnels"] != 2 || lim["max_tunnels"] != 10 {
+		t.Fatalf("expected 2/10 tunnels, got %#v", lim)
+	}
+	if warn, _ := lim["limit_warning"].(string); !strings.Contains(warn, "429") {
+		t.Fatalf("expected 429 limit_warning, got %#v", lim)
+	}
+}
+
 func TestFailClosedACLAndSinglePort(t *testing.T) {
 	if err := validateACLPayload(map[string]any{"accessControlEntries": []any{}}, "tunnel"); err != nil {
 		t.Fatalf("owner-only ACL should pass: %v", err)
