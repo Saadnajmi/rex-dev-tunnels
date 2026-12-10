@@ -1115,6 +1115,39 @@ func cmdDisconnect(tunnelID string, disconnectAll, forget bool) map[string]any {
 	return map[string]any{"ok": true, "disconnected": len(killed) > 0, "forgotten": forget, "name": removedName}
 }
 
+func collectLimits(devtunnelBin, sd string, authenticated bool) map[string]any {
+	lim := map[string]any{"max_tunnels": 10}
+	if authenticated {
+		r := runCLI([]string{devtunnelBin, "list", "-j"}, 5*time.Second)
+		if r.ExitCode == 0 {
+			if data, err := decodeDevtunnelJSON(r.Stdout, r.Stderr); err == nil {
+				if tunnels, ok := data["tunnels"].([]any); ok {
+					lim["tunnels"] = len(tunnels)
+				}
+			}
+		}
+	}
+	if matches, err := filepath.Glob(filepath.Join(sd, "*.log")); err == nil {
+		var latest string
+		for _, path := range matches {
+			raw, err := os.ReadFile(path)
+			if err != nil {
+				continue
+			}
+			for _, line := range strings.Split(string(raw), "\n") {
+				low := strings.ToLower(line)
+				if strings.Contains(low, "429") || strings.Contains(low, "rate limit") || strings.Contains(low, "quota") || strings.Contains(low, "throttl") || strings.Contains(low, "bandwidth limit") {
+					latest = strings.TrimSpace(line)
+				}
+			}
+		}
+		if latest != "" {
+			lim["limit_warning"] = latest
+		}
+	}
+	return lim
+}
+
 func cmdStatus(devtunnelBin, rexBin string) map[string]any {
 	auth := checkAuth(devtunnelBin)
 	dp, _ := checkDevicePolicy(rexBin)
@@ -1169,6 +1202,7 @@ func cmdStatus(devtunnelBin, rexBin string) map[string]any {
 		"device_policy": dp,
 		"host":          hostMap,
 		"connections":   conns,
+		"limits":        collectLimits(devtunnelBin, sd, auth.Authenticated),
 	}
 }
 

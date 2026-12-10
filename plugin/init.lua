@@ -428,6 +428,10 @@ function M.setup(opts)
       local dp = st.device_policy or {}
       local dp_detail = dp.supported and (dp.allowed and "Allowed" or ((dp.error and dp.error ~= "") and dp.error or "Blocked")) or "Rex 1.0.2+ only"
       table.insert(items, { id = "dp", title = "Device Policy", detail = dp_detail })
+      local lim = st.limits or {}
+      local lim_detail = (type(lim.tunnels) == "number") and (tostring(lim.tunnels) .. " / " .. tostring(lim.max_tunnels or 10) .. " tunnels") or "Unavailable"
+      if lim.limit_warning and lim.limit_warning ~= "" then lim_detail = lim_detail .. " (limit hit)" end
+      table.insert(items, { id = "limits", title = "Limits", detail = lim_detail })
       local picked = rex.ui.pick{ title = "Dev Tunnels", placeholder = "Enter copies URL", items = items }
       if endpoints[picked] then
         show_copy_dialog(ctx, endpoints[picked])
