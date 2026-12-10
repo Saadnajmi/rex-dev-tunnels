@@ -803,3 +803,37 @@ func TestClientStatusAndDiscoveryVerifyConnection(t *testing.T) {
 		})
 	}
 }
+
+func TestDiscoverLocalRexEndpointAndCLIFormatting(t *testing.T) {
+	orig := runCLI
+	t.Cleanup(func() { runCLI = orig })
+	runCLI = func(_ []string, _ time.Duration) CLIResult {
+		return CLIResult{ExitCode: 0, Stdout: `{"home":{"endpoint":"unix:///Users/alice/Library/Application%20Support/rex/server.sock"}}`}
+	}
+	tr, addr, err := discoverLocalRexEndpoint("rex")
+	if err != nil || tr != "unix" || addr != "/Users/alice/Library/Application Support/rex/server.sock" {
+		t.Fatalf("expected unescaped unix socket, got tr=%q addr=%q err=%v", tr, addr, err)
+	}
+	runCLI = func(_ []string, _ time.Duration) CLIResult {
+		return CLIResult{ExitCode: 1, Stderr: "server not running"}
+	}
+	t.Setenv("HOME", t.TempDir())
+	if _, _, err := discoverLocalRexEndpoint("rex"); err == nil {
+		t.Fatal("expected fail-closed error when local Rex socket cannot be discovered")
+	}
+
+	out := formatHuman("status", map[string]any{
+		"ok":            true,
+		"authenticated": true,
+		"user":          "alice@contoso.com",
+		"host":          map[string]any{"sharing": true, "name": "Work Mac", "port": 17397, "tunnel_id": "abc.usw2"},
+		"connections":   []map[string]any{{"name": "Mini", "tunnel_id": "def.usw2", "connected": true, "local_port": 59180}},
+		"device_policy": DevicePolicyResult{Supported: true, Allowed: true},
+		"limits":        map[string]any{"tunnels": 2, "max_tunnels": 10},
+	})
+	for _, want := range []string{"alice@contoso.com", "Work Mac (:17397, abc.usw2)", "http://127.0.0.1:59180", "2 / 10 tunnels"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("expected %q in status output:\n%s", want, out)
+		}
+	}
+}

@@ -4,6 +4,7 @@ go_library(
     name = "rex_dev_tunnel_lib",
     srcs = [
         "bridge.go",
+        "cli.go",
         "devtunnel.go",
         "install.go",
         "main.go",

@@ -46,7 +46,7 @@ function M.setup(opts)
     if not exists(HELPER_BIN) then
       error("devtunnel: missing helper binary " .. HELPER_BIN .. " (run install.sh or install.ps1)", 0)
     end
-    local argv = { HELPER_BIN }
+    local argv = { HELPER_BIN, "--json" }
     if opts.devtunnel then
       table.insert(argv, "--devtunnel")
       table.insert(argv, opts.devtunnel)
