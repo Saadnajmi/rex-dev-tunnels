@@ -15,22 +15,11 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      - uses: bazel-contrib/setup-bazel@f34d6a05eae3c24acab7fa54587492daeaeffdab # 0.19.2
         with:
-          path: |
-            ~/.cache/bazel-repo
-            ~/.cache/bazel-disk
-          key: bazel-${{ runner.os }}-${{ hashFiles('.bazelversion', 'MODULE.bazel.lock') }}-${{ hashFiles('**/*.go', '**/BUILD.bazel') }}
-          restore-keys: |
-            bazel-${{ runner.os }}-${{ hashFiles('.bazelversion', 'MODULE.bazel.lock') }}-
-            bazel-${{ runner.os }}-
-      - name: Configure Bazel cache
-        shell: bash
-        run: |
-          CACHE_HOME="$HOME"
-          command -v cygpath >/dev/null 2>&1 && CACHE_HOME="$(cygpath -m "$HOME")"
-          mkdir -p "$HOME/.cache/bazel-repo" "$HOME/.cache/bazel-disk"
-          printf "common --repository_cache=%s/.cache/bazel-repo\nbuild --disk_cache=%s/.cache/bazel-disk\n" "$CACHE_HOME" "$CACHE_HOME" >> .bazelrc
+          bazelisk-cache: true
+          disk-cache: ${{ github.workflow }}
+          repository-cache: true
       - name: Build and stage 6 release binaries with Bazel
         run: bazel run -c opt //tools/stage_release -- "$PWD/dist"
       - name: Attest build provenance (SLSA)
