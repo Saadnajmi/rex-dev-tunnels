@@ -470,6 +470,14 @@ func runServeDaemon(devtunnelBin, rexBin, tunnelID string, port int, transport, 
 }
 
 func cmdShare(devtunnelBin, rexBin, sock, transport, name string, preferredPort int, expiration string, timeout time.Duration) map[string]any {
+	if strings.TrimSpace(sock) == "" {
+		tr, addr, err := discoverLocalRexEndpoint(rexBin)
+		if err != nil {
+			return map[string]any{"ok": false, "error": "socket_missing", "message": err.Error()}
+		}
+		transport = tr
+		sock = addr
+	}
 	sd, err := stateDir()
 	if err != nil {
 		return map[string]any{"ok": false, "message": err.Error()}
@@ -1221,6 +1229,30 @@ func emitJSON(v map[string]any) {
 	}
 }
 
+func emit(cmd string, asJSON bool, v map[string]any) {
+	if asJSON {
+		emitJSON(v)
+		return
+	}
+	fmt.Println(formatHuman(cmd, v))
+	if ok, _ := v["ok"].(bool); !ok {
+		os.Exit(1)
+	}
+}
+
+func stripJSONFlag(args []string) (bool, []string) {
+	found := false
+	out := make([]string, 0, len(args))
+	for _, a := range args {
+		if a == "--json" {
+			found = true
+			continue
+		}
+		out = append(out, a)
+	}
+	return found, out
+}
+
 func parseGlobalFlags(args []string) (devtunnelBin, rexBin, cmd string, rest []string) {
 	i := 0
 	for i < len(args) {
@@ -1245,9 +1277,14 @@ func parseGlobalFlags(args []string) (devtunnelBin, rexBin, cmd string, rest []s
 }
 
 func main() {
-	globalDT, globalRex, cmd, rest := parseGlobalFlags(os.Args[1:])
-	if cmd == "" {
-		emitJSON(map[string]any{"ok": false, "message": "missing subcommand"})
+	asJSON, cleanedArgs := stripJSONFlag(os.Args[1:])
+	globalDT, globalRex, cmd, rest := parseGlobalFlags(cleanedArgs)
+	if cmd == "" || cmd == "help" || cmd == "-h" || cmd == "--help" {
+		if asJSON && cmd == "" {
+			emitJSON(map[string]any{"ok": false, "message": "missing subcommand"})
+		}
+		printUsage()
+		return
 	}
 
 	switch cmd {
@@ -1256,15 +1293,15 @@ func main() {
 		dt := fs.String("devtunnel", globalDT, "")
 		_ = fs.Parse(rest)
 		st := checkAuth(findDevtunnel(*dt))
-		emitJSON(map[string]any{"ok": true, "authenticated": st.Authenticated, "user": st.User, "provider": st.Provider, "detail": st.Detail})
+		emit(cmd, asJSON, map[string]any{"ok": true, "authenticated": st.Authenticated, "user": st.User, "provider": st.Provider, "detail": st.Detail})
 
-	case "list-machines":
+	case "ls", "list-machines":
 		fs := flag.NewFlagSet(cmd, flag.ExitOnError)
 		dt := fs.String("devtunnel", globalDT, "")
 		rx := fs.String("rex", globalRex, "")
 		includeSelf := fs.Bool("include-self", false, "")
 		_ = fs.Parse(rest)
-		emitJSON(cmdListMachines(findDevtunnel(*dt), findRex(*rx), !*includeSelf))
+		emit(cmd, asJSON, cmdListMachines(findDevtunnel(*dt), findRex(*rx), !*includeSelf))
 
 	case "share":
 		fs := flag.NewFlagSet(cmd, flag.ExitOnError)
@@ -1281,14 +1318,14 @@ func main() {
 		exp := fs.String("expiration", defaultExpiration, "")
 		to := fs.Float64("timeout", 20.0, "")
 		_ = fs.Parse(rest)
-		emitJSON(cmdShare(findDevtunnel(*dt), findRex(*rx), *sock, *tr, *name, *port, *exp, time.Duration(*to*float64(time.Second))))
+		emit(cmd, asJSON, cmdShare(findDevtunnel(*dt), findRex(*rx), *sock, *tr, *name, *port, *exp, time.Duration(*to*float64(time.Second))))
 
 	case "unshare":
 		fs := flag.NewFlagSet(cmd, flag.ExitOnError)
 		dt := fs.String("devtunnel", globalDT, "")
 		del := fs.Bool("delete-tunnel", false, "")
 		_ = fs.Parse(rest)
-		emitJSON(cmdUnshare(findDevtunnel(*dt), *del))
+		emit(cmd, asJSON, cmdUnshare(findDevtunnel(*dt), *del))
 
 	case "connect":
 		fs := flag.NewFlagSet(cmd, flag.ExitOnError)
@@ -1300,7 +1337,25 @@ func main() {
 		rp := fs.Int("remote-port", 0, "")
 		to := fs.Float64("timeout", 25.0, "")
 		_ = fs.Parse(rest)
-		emitJSON(cmdConnect(findDevtunnel(*dt), findRex(*rx), *tid, *name, *hid, *rp, time.Duration(*to*float64(time.Second))))
+		dtBin, rxBin := findDevtunnel(*dt), findRex(*rx)
+		targetTID, targetName, targetPort, targetHID := *tid, *name, *rp, *hid
+		if targetTID == "" && fs.NArg() > 0 {
+			rtid, rname, rport, rhid, err := resolveConnectTarget(dtBin, rxBin, fs.Arg(0))
+			if err != nil {
+				emit(cmd, asJSON, map[string]any{"ok": false, "message": err.Error()})
+			}
+			targetTID = rtid
+			if targetName == "" {
+				targetName = rname
+			}
+			if targetPort == 0 {
+				targetPort = rport
+			}
+			if targetHID == "" {
+				targetHID = rhid
+			}
+		}
+		emit(cmd, asJSON, cmdConnect(dtBin, rxBin, targetTID, targetName, targetHID, targetPort, time.Duration(*to*float64(time.Second))))
 
 	case "disconnect":
 		fs := flag.NewFlagSet(cmd, flag.ExitOnError)
@@ -1308,7 +1363,11 @@ func main() {
 		all := fs.Bool("all", false, "")
 		forget := fs.Bool("forget", false, "")
 		_ = fs.Parse(rest)
-		emitJSON(cmdDisconnect(*tid, *all, *forget))
+		targetTID := *tid
+		if targetTID == "" && !*all && fs.NArg() > 0 {
+			targetTID = resolveDisconnectTarget(fs.Arg(0))
+		}
+		emit(cmd, asJSON, cmdDisconnect(targetTID, *all, *forget))
 
 	case "status":
 		fs := flag.NewFlagSet(cmd, flag.ExitOnError)
@@ -1316,21 +1375,21 @@ func main() {
 		rx := fs.String("rex", globalRex, "")
 		_ = fs.Bool("fast", false, "")
 		_ = fs.Parse(rest)
-		emitJSON(cmdStatus(findDevtunnel(*dt), findRex(*rx)))
+		emit(cmd, asJSON, cmdStatus(findDevtunnel(*dt), findRex(*rx)))
 
 	case "install":
 		fs := flag.NewFlagSet(cmd, flag.ExitOnError)
 		rx := fs.String("rex", globalRex, "")
 		src := fs.String("src", "", "")
 		_ = fs.Parse(rest)
-		emitJSON(cmdInstall(*src, findRex(*rx)))
+		emit(cmd, asJSON, cmdInstall(*src, findRex(*rx)))
 
 	case "uninstall":
 		fs := flag.NewFlagSet(cmd, flag.ExitOnError)
 		dt := fs.String("devtunnel", globalDT, "")
 		rx := fs.String("rex", globalRex, "")
 		_ = fs.Parse(rest)
-		emitJSON(cmdUninstall(findDevtunnel(*dt), findRex(*rx)))
+		emit(cmd, asJSON, cmdUninstall(findDevtunnel(*dt), findRex(*rx)))
 
 	case "_serve-daemon":
 		fs := flag.NewFlagSet(cmd, flag.ExitOnError)
@@ -1354,6 +1413,6 @@ func main() {
 		os.Exit(runConnectDaemon(*dt, *rx, *tid, *hid, *rp))
 
 	default:
-		emitJSON(map[string]any{"ok": false, "message": "unknown subcommand: " + cmd})
+		emit(cmd, asJSON, map[string]any{"ok": false, "message": "unknown subcommand: " + cmd})
 	}
 }

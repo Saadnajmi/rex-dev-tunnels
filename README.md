@@ -58,6 +58,20 @@ rex do devtunnel_disconnect tunnel_id="<tunnel-id>" forget=true
 
 ## Daily use
 
+### CLI (terminal or agents)
+
+`install.sh` symlinks `rex-dev-tunnel` into `~/.local/bin/rex-dev-tunnel`. Pass `--json` on any command for machine-readable output (see `skills/rex-dev-tunnels/SKILL.md` for agent usage):
+
+```bash
+rex-dev-tunnel status
+rex-dev-tunnel share --name "Work Mac"
+rex-dev-tunnel ls
+rex-dev-tunnel connect "Work Mac"
+rex-dev-tunnel disconnect "Work Mac"
+```
+
+### Rex command palette
+
 1. On the computer you want to reach, open the Rex command palette and run **Microsoft Dev Tunnels: Share**.
 2. On your other computer, open the Rex command palette and run **Microsoft Dev Tunnels: Connect…**.
 3. Pick the shared computer from the list. On first connect, the plugin copies the local URL and opens **Add Remote Host…**.

@@ -108,8 +108,23 @@ func cmdInstall(srcDir, rexBin string) map[string]any {
 		binName = "rex-dev-tunnel.exe"
 	}
 	if selfExe, err := os.Executable(); err == nil {
-		if err := copyFile(selfExe, filepath.Join(pluginDir, binName), 0o700); err != nil {
+		installedBin := filepath.Join(pluginDir, binName)
+		if err := copyFile(selfExe, installedBin, 0o700); err != nil {
 			return map[string]any{"ok": false, "message": err.Error()}
+		}
+		if !isWindows() {
+			if home, err := os.UserHomeDir(); err == nil {
+				linkDir := filepath.Join(home, ".local", "bin")
+				linkPath := filepath.Join(linkDir, binName)
+				if err := os.MkdirAll(linkDir, 0o755); err == nil {
+					if fi, err := os.Lstat(linkPath); err == nil && fi.Mode()&os.ModeSymlink != 0 {
+						_ = os.Remove(linkPath)
+					}
+					if _, err := os.Lstat(linkPath); os.IsNotExist(err) {
+						_ = os.Symlink(installedBin, linkPath)
+					}
+				}
+			}
 		}
 	}
 	if srcDir != "" {
@@ -185,6 +200,15 @@ func cmdUninstall(devtunnelBin, rexBin string) map[string]any {
 		}
 	} else if !os.IsNotExist(err) {
 		return map[string]any{"ok": false, "message": err.Error()}
+	}
+	pluginBin := filepath.Join(cfgDir, "plugins", "devtunnel", "rex-dev-tunnel")
+	if !isWindows() {
+		if home, err := os.UserHomeDir(); err == nil {
+			linkPath := filepath.Join(home, ".local", "bin", "rex-dev-tunnel")
+			if target, err := os.Readlink(linkPath); err == nil && target == pluginBin {
+				_ = os.Remove(linkPath)
+			}
+		}
 	}
 	_ = os.RemoveAll(filepath.Join(cfgDir, "plugins", "devtunnel"))
 	_ = os.Remove(filepath.Join(cfgDir, "devtunnel.lua"))
