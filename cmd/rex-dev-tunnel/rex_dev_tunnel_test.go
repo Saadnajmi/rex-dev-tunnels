@@ -314,7 +314,10 @@ func TestDynamicPortAndDestinationIdentity(t *testing.T) {
 	}
 	defer holder.Close()
 	busyPort := holder.Addr().(*net.TCPAddr).Port
-	allocated, err := pickFreeLoopbackPort(busyPort)
+	if port, err := pickFreeLoopbackPort(busyPort, true); err == nil || port != 0 {
+		t.Fatalf("occupied pinned port must fail without falling back, got %d (%v)", port, err)
+	}
+	allocated, err := pickFreeLoopbackPort(busyPort, false)
 	if err != nil || allocated == busyPort || allocated <= 0 {
 		t.Fatalf("expected fallback port != %d, got %d (err=%v)", busyPort, allocated, err)
 	}
@@ -342,6 +345,32 @@ func TestDynamicPortAndDestinationIdentity(t *testing.T) {
 	if _, err := verifyRexDestination("rex", 17397, "host-A"); err == nil {
 		t.Fatal("expected failure when host_id is missing on pinned destination")
 	}
+}
+
+func TestMachineSharePort(t *testing.T) {
+	sd := t.TempDir()
+	path := filepath.Join(sd, "share-port")
+	check := func(request *int, want int, pinned, wantError bool) {
+		t.Helper()
+		port, strict, err := sharePort(sd, request)
+		if (err != nil) != wantError || port != want || strict != pinned {
+			t.Fatalf("sharePort returned (%d, %t, %v); want port=%d, pinned=%t, error=%t", port, strict, err, want, pinned, wantError)
+		}
+	}
+	automatic, otherPort, pinnedPort := 0, 22441, 22442
+	check(nil, defaultPort, false, false)
+	check(&otherPort, otherPort, false, false)
+	check(&automatic, 0, false, false)
+	if err := os.WriteFile(path, []byte("22442\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	check(nil, pinnedPort, true, false)
+	check(&pinnedPort, pinnedPort, true, false)
+	check(&otherPort, 0, false, true)
+	if err := os.WriteFile(path, []byte("0"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	check(nil, 0, false, true)
 }
 
 func TestInstallAndUninstallIdempotent(t *testing.T) {
@@ -438,7 +467,7 @@ func TestLocalBridgeTCPToUnixRoundTrip(t *testing.T) {
 		_, _ = io.Copy(conn, conn)
 	}()
 
-	port, err := pickFreeLoopbackPort(0)
+	port, err := pickFreeLoopbackPort(0, false)
 	if err != nil {
 		t.Fatal(err)
 	}
