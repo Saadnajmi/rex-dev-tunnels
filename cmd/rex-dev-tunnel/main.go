@@ -469,7 +469,29 @@ func runServeDaemon(devtunnelBin, rexBin, tunnelID string, port int, transport, 
 	}
 }
 
-func cmdShare(devtunnelBin, rexBin, sock, transport, name string, preferredPort int, expiration string, timeout time.Duration) map[string]any {
+func sharePort(sd string, requested *int) (int, bool, error) {
+	path := filepath.Join(sd, "share-port")
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		if requested != nil {
+			return *requested, false, nil
+		}
+		return defaultPort, false, nil
+	}
+	if err != nil {
+		return 0, false, err
+	}
+	pinned, err := strconv.Atoi(strings.TrimSpace(string(data)))
+	if err != nil || pinned < 1 || pinned > 65535 {
+		return 0, false, fmt.Errorf("%s must contain a port between 1 and 65535", path)
+	}
+	if requested != nil && *requested != pinned {
+		return 0, false, fmt.Errorf("share port is pinned to %d in %s; cannot request %d", pinned, path, *requested)
+	}
+	return pinned, true, nil
+}
+
+func cmdShare(devtunnelBin, rexBin, sock, transport, name string, requestedPort *int, expiration string, timeout time.Duration) map[string]any {
 	if strings.TrimSpace(sock) == "" {
 		tr, addr, err := discoverLocalRexEndpoint(rexBin)
 		if err != nil {
@@ -479,6 +501,10 @@ func cmdShare(devtunnelBin, rexBin, sock, transport, name string, preferredPort 
 		sock = addr
 	}
 	sd, err := stateDir()
+	if err != nil {
+		return map[string]any{"ok": false, "message": err.Error()}
+	}
+	preferredPort, pinned, err := sharePort(sd, requestedPort)
 	if err != nil {
 		return map[string]any{"ok": false, "message": err.Error()}
 	}
@@ -497,6 +523,9 @@ func cmdShare(devtunnelBin, rexBin, sock, transport, name string, preferredPort 
 	st := loadHostState(sd)
 	if st.Running && isHelperPID(st.PID) {
 		lk.Release()
+		if pinned && st.Port != preferredPort {
+			return map[string]any{"ok": false, "message": fmt.Sprintf("already sharing port %d; stop sharing before using pinned port %d", st.Port, preferredPort)}
+		}
 		return map[string]any{
 			"ok": true, "already_sharing": true, "user": auth.User,
 			"tunnel_id": st.TunnelID, "name": st.Name, "port": st.Port, "pid": st.PID,
@@ -512,7 +541,7 @@ func cmdShare(devtunnelBin, rexBin, sock, transport, name string, preferredPort 
 			name, _ = os.Hostname()
 		}
 	}
-	port, err := pickFreeLoopbackPort(preferredPort)
+	port, err := pickFreeLoopbackPort(preferredPort, pinned)
 	if err != nil {
 		lk.Release()
 		return map[string]any{"ok": false, "message": err.Error()}
@@ -1318,7 +1347,13 @@ func main() {
 		exp := fs.String("expiration", defaultExpiration, "")
 		to := fs.Float64("timeout", 20.0, "")
 		_ = fs.Parse(rest)
-		emit(cmd, asJSON, cmdShare(findDevtunnel(*dt), findRex(*rx), *sock, *tr, *name, *port, *exp, time.Duration(*to*float64(time.Second))))
+		var requestedPort *int
+		fs.Visit(func(f *flag.Flag) {
+			if f.Name == "port" {
+				requestedPort = port
+			}
+		})
+		emit(cmd, asJSON, cmdShare(findDevtunnel(*dt), findRex(*rx), *sock, *tr, *name, requestedPort, *exp, time.Duration(*to*float64(time.Second))))
 
 	case "unshare":
 		fs := flag.NewFlagSet(cmd, flag.ExitOnError)

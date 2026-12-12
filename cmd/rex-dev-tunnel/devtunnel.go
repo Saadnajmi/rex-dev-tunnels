@@ -453,13 +453,16 @@ func verifyOwnerOnly(bin, tunnelID string, port int) error {
 	return validateACLPayload(portData, fmt.Sprintf("port %d on %s", port, tunnelID))
 }
 
-func pickFreeLoopbackPort(preferred int) (int, error) {
+func pickFreeLoopbackPort(preferred int, pinned bool) (int, error) {
 	for _, cand := range []int{preferred, 0} {
 		ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", cand))
 		if err == nil {
 			port := ln.Addr().(*net.TCPAddr).Port
 			_ = ln.Close()
 			return port, nil
+		}
+		if pinned {
+			return 0, fmt.Errorf("pinned share port %d is unavailable: %w", preferred, err)
 		}
 		if cand == 0 {
 			return 0, err
