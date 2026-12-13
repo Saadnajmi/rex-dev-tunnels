@@ -23,17 +23,18 @@ import (
 // ---------------------------------------------------------------------------
 
 type HostState struct {
-	TunnelID  string `json:"tunnel_id,omitempty"`
-	Name      string `json:"name,omitempty"`
-	Port      int    `json:"port,omitempty"`
-	Socket    string `json:"socket,omitempty"`
-	Transport string `json:"transport,omitempty"`
-	User      string `json:"user,omitempty"`
-	Running   bool   `json:"running"`
-	Ready     bool   `json:"ready"`
-	PID       int    `json:"pid,omitempty"`
-	ChildPID  int    `json:"child_pid,omitempty"`
-	LastError string `json:"last_error,omitempty"`
+	TunnelID   string `json:"tunnel_id,omitempty"`
+	Name       string `json:"name,omitempty"`
+	Port       int    `json:"port,omitempty"`
+	PinnedPort bool   `json:"pinned_port,omitempty"`
+	Socket     string `json:"socket,omitempty"`
+	Transport  string `json:"transport,omitempty"`
+	User       string `json:"user,omitempty"`
+	Running    bool   `json:"running"`
+	Ready      bool   `json:"ready"`
+	PID        int    `json:"pid,omitempty"`
+	ChildPID   int    `json:"child_pid,omitempty"`
+	LastError  string `json:"last_error,omitempty"`
 }
 
 type ClientEntry struct {
@@ -469,29 +470,30 @@ func runServeDaemon(devtunnelBin, rexBin, tunnelID string, port int, transport, 
 	}
 }
 
-func sharePort(sd string, requested *int) (int, bool, error) {
-	path := filepath.Join(sd, "share-port")
-	data, err := os.ReadFile(path)
-	if errors.Is(err, os.ErrNotExist) {
-		if requested != nil {
-			return *requested, false, nil
+func resolveSharePort(st HostState, requested *int, pinFlag *bool) (int, bool, error) {
+	pinned := st.PinnedPort
+	if pinFlag != nil {
+		pinned = *pinFlag
+	}
+	if requested != nil {
+		if *requested < 0 || *requested > 65535 {
+			return 0, false, fmt.Errorf("port %d must be between 0 and 65535", *requested)
 		}
-		return defaultPort, false, nil
+		if *requested == 0 {
+			if pinned {
+				return 0, false, errors.New("cannot pin ephemeral port 0")
+			}
+			return 0, false, nil
+		}
+		return *requested, pinned, nil
 	}
-	if err != nil {
-		return 0, false, err
+	if st.Port > 0 {
+		return st.Port, pinned, nil
 	}
-	pinned, err := strconv.Atoi(strings.TrimSpace(string(data)))
-	if err != nil || pinned < 1 || pinned > 65535 {
-		return 0, false, fmt.Errorf("%s must contain a port between 1 and 65535", path)
-	}
-	if requested != nil && *requested != pinned {
-		return 0, false, fmt.Errorf("share port is pinned to %d in %s; cannot request %d", pinned, path, *requested)
-	}
-	return pinned, true, nil
+	return defaultPort, pinned, nil
 }
 
-func cmdShare(devtunnelBin, rexBin, sock, transport, name string, requestedPort *int, expiration string, timeout time.Duration) map[string]any {
+func cmdShare(devtunnelBin, rexBin, sock, transport, name string, requestedPort *int, pinFlag *bool, expiration string, timeout time.Duration) map[string]any {
 	if strings.TrimSpace(sock) == "" {
 		tr, addr, err := discoverLocalRexEndpoint(rexBin)
 		if err != nil {
@@ -501,10 +503,6 @@ func cmdShare(devtunnelBin, rexBin, sock, transport, name string, requestedPort 
 		sock = addr
 	}
 	sd, err := stateDir()
-	if err != nil {
-		return map[string]any{"ok": false, "message": err.Error()}
-	}
-	preferredPort, pinned, err := sharePort(sd, requestedPort)
 	if err != nil {
 		return map[string]any{"ok": false, "message": err.Error()}
 	}
@@ -521,14 +519,19 @@ func cmdShare(devtunnelBin, rexBin, sock, transport, name string, requestedPort 
 		return map[string]any{"ok": false, "message": err.Error()}
 	}
 	st := loadHostState(sd)
+	preferredPort, pinned, err := resolveSharePort(st, requestedPort, pinFlag)
+	if err != nil {
+		lk.Release()
+		return map[string]any{"ok": false, "message": err.Error()}
+	}
 	if st.Running && isHelperPID(st.PID) {
 		lk.Release()
-		if pinned && st.Port != preferredPort {
-			return map[string]any{"ok": false, "message": fmt.Sprintf("already sharing port %d; stop sharing before using pinned port %d", st.Port, preferredPort)}
+		if requestedPort != nil && *requestedPort > 0 && st.Port != *requestedPort {
+			return map[string]any{"ok": false, "message": fmt.Sprintf("already sharing port %d; stop sharing before switching to port %d", st.Port, *requestedPort)}
 		}
 		return map[string]any{
 			"ok": true, "already_sharing": true, "user": auth.User,
-			"tunnel_id": st.TunnelID, "name": st.Name, "port": st.Port, "pid": st.PID,
+			"tunnel_id": st.TunnelID, "name": st.Name, "port": st.Port, "pinned_port": st.PinnedPort, "pid": st.PID,
 		}
 	}
 	if st.PID > 0 {
@@ -572,15 +575,16 @@ func cmdShare(devtunnelBin, rexBin, sock, transport, name string, requestedPort 
 	}
 
 	st = HostState{
-		TunnelID:  tid,
-		Name:      name,
-		Port:      port,
-		Socket:    sock,
-		Transport: transport,
-		User:      auth.User,
-		Running:   true,
-		Ready:     false,
-		PID:       pid,
+		TunnelID:   tid,
+		Name:       name,
+		Port:       port,
+		PinnedPort: pinned,
+		Socket:     sock,
+		Transport:  transport,
+		User:       auth.User,
+		Running:    true,
+		Ready:      false,
+		PID:        pid,
 	}
 	_ = saveHostState(sd, st)
 	lk.Release()
@@ -1344,16 +1348,21 @@ func main() {
 		tr := fs.String("transport", defaultTr, "")
 		name := fs.String("name", "", "")
 		port := fs.Int("port", defaultPort, "")
+		pinPort := fs.Bool("pin-port", false, "")
 		exp := fs.String("expiration", defaultExpiration, "")
 		to := fs.Float64("timeout", 20.0, "")
 		_ = fs.Parse(rest)
-		var requestedPort *int
+		var reqPort *int
+		var reqPin *bool
 		fs.Visit(func(f *flag.Flag) {
 			if f.Name == "port" {
-				requestedPort = port
+				reqPort = port
+			}
+			if f.Name == "pin-port" {
+				reqPin = pinPort
 			}
 		})
-		emit(cmd, asJSON, cmdShare(findDevtunnel(*dt), findRex(*rx), *sock, *tr, *name, requestedPort, *exp, time.Duration(*to*float64(time.Second))))
+		emit(cmd, asJSON, cmdShare(findDevtunnel(*dt), findRex(*rx), *sock, *tr, *name, reqPort, reqPin, *exp, time.Duration(*to*float64(time.Second))))
 
 	case "unshare":
 		fs := flag.NewFlagSet(cmd, flag.ExitOnError)

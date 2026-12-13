@@ -56,11 +56,6 @@ rex do devtunnel_connect tunnel_id="<tunnel-id>"
 rex do devtunnel_disconnect tunnel_id="<tunnel-id>" forget=true
 ```
 
-To pin the published port on one machine, put the port number alone in `share-port` alongside the helper's `host.json`
-(`~/.config/rex/devtunnel/share-port` by default on macOS and Linux, `%LOCALAPPDATA%\rex-devtunnel\share-port` on Windows).
-The Share action and CLI both honor the pin. If another process occupies that port or `--port` requests a different one, Share reports an error.
-Stop and start sharing to apply a changed pin. Remove the file to restore automatic port selection.
-
 ## Daily use
 
 ### CLI (terminal or agents)
@@ -70,10 +65,13 @@ Stop and start sharing to apply a changed pin. Remove the file to restore automa
 ```bash
 rex-dev-tunnel status
 rex-dev-tunnel share --name "Work Mac"
+rex-dev-tunnel share --port 59180 --pin-port
 rex-dev-tunnel ls
 rex-dev-tunnel connect "Work Mac"
 rex-dev-tunnel disconnect "Work Mac"
 ```
+
+Passing `--port` remembers that port in `host.json` across future CLI and Rex palette shares. Add `--pin-port` to fail closed if the port is busy instead of falling back to an ephemeral port (pass `--pin-port=false` to unpin).
 
 ### Rex command palette
 

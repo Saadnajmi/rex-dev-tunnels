@@ -347,32 +347,6 @@ func TestDynamicPortAndDestinationIdentity(t *testing.T) {
 	}
 }
 
-func TestMachineSharePort(t *testing.T) {
-	sd := t.TempDir()
-	path := filepath.Join(sd, "share-port")
-	check := func(request *int, want int, pinned, wantError bool) {
-		t.Helper()
-		port, strict, err := sharePort(sd, request)
-		if (err != nil) != wantError || port != want || strict != pinned {
-			t.Fatalf("sharePort returned (%d, %t, %v); want port=%d, pinned=%t, error=%t", port, strict, err, want, pinned, wantError)
-		}
-	}
-	automatic, otherPort, pinnedPort := 0, 22441, 22442
-	check(nil, defaultPort, false, false)
-	check(&otherPort, otherPort, false, false)
-	check(&automatic, 0, false, false)
-	if err := os.WriteFile(path, []byte("22442\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	check(nil, pinnedPort, true, false)
-	check(&pinnedPort, pinnedPort, true, false)
-	check(&otherPort, 0, false, true)
-	if err := os.WriteFile(path, []byte("0"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	check(nil, 0, false, true)
-}
-
 func TestInstallAndUninstallIdempotent(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("POSIX XDG_CONFIG_HOME test")
@@ -864,5 +838,34 @@ func TestDiscoverLocalRexEndpointAndCLIFormatting(t *testing.T) {
 		if !strings.Contains(out, want) {
 			t.Fatalf("expected %q in status output:\n%s", want, out)
 		}
+	}
+}
+
+func TestStickyAndPinnedSharePort(t *testing.T) {
+	intPtr := func(v int) *int { return &v }
+	boolPtr := func(v bool) *bool { return &v }
+
+	p, pin, err := resolveSharePort(HostState{}, nil, nil)
+	if err != nil || p != defaultPort || pin {
+		t.Fatalf("fresh state should use defaultPort unpinned, got (%d, %v, %v)", p, pin, err)
+	}
+	p, pin, err = resolveSharePort(HostState{Port: 59180}, nil, nil)
+	if err != nil || p != 59180 || pin {
+		t.Fatalf("saved port should stick across restarts, got (%d, %v, %v)", p, pin, err)
+	}
+	p, pin, err = resolveSharePort(HostState{Port: 59180, PinnedPort: true}, nil, nil)
+	if err != nil || p != 59180 || !pin {
+		t.Fatalf("pinned port should stay pinned when omitted, got (%d, %v, %v)", p, pin, err)
+	}
+	p, pin, err = resolveSharePort(HostState{Port: 59180, PinnedPort: true}, nil, boolPtr(false))
+	if err != nil || p != 59180 || pin {
+		t.Fatalf("--pin-port=false should unpin saved port, got (%d, %v, %v)", p, pin, err)
+	}
+	p, pin, err = resolveSharePort(HostState{Port: 59180}, intPtr(22442), boolPtr(true))
+	if err != nil || p != 22442 || !pin {
+		t.Fatalf("explicit --port --pin-port should override and pin, got (%d, %v, %v)", p, pin, err)
+	}
+	if _, _, err := resolveSharePort(HostState{}, intPtr(0), boolPtr(true)); err == nil {
+		t.Fatal("pinning ephemeral port 0 must fail")
 	}
 }
