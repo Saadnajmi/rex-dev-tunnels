@@ -869,3 +869,50 @@ func TestStickyAndPinnedSharePort(t *testing.T) {
 		t.Fatal("pinning ephemeral port 0 must fail")
 	}
 }
+
+func TestHostSessionAuthAndStatusRecoveryFormatting(t *testing.T) {
+	if !isHostSessionAuthError("devtunnel: Error connecting host tunnel session: Not authorizedUnauthorized. Refreshed tunnel access token is not valid. Tunnel service response status code: Unauthorized") {
+		t.Fatal("expected refreshed tunnel access token error to trigger host restart")
+	}
+	if isHostSessionAuthError("Connection to host tunnel relay restored.") {
+		t.Fatal("normal reconnect line should not trigger host restart")
+	}
+	if count, ok := tunnelHostConnectionCount(map[string]any{
+		"tunnel": map[string]any{
+			"status": map[string]any{"hostConnectionCount": float64(0)},
+		},
+	}); !ok || count != 0 {
+		t.Fatalf("expected hostConnectionCount=0, got (%d, %v)", count, ok)
+	}
+	if count, ok := tunnelHostConnectionCount(map[string]any{
+		"tunnel": map[string]any{
+			"status": map[string]any{"hostConnectionCount": float64(1)},
+		},
+	}); !ok || count != 1 {
+		t.Fatalf("expected hostConnectionCount=1, got (%d, %v)", count, ok)
+	}
+	out := formatHuman("status", map[string]any{
+		"ok":            true,
+		"authenticated": true,
+		"user":          "alice@contoso.com",
+		"host": map[string]any{
+			"sharing":    true,
+			"ready":      false,
+			"name":       "Dark",
+			"port":       17397,
+			"tunnel_id":  "abc.usw2",
+			"last_error": "auth_expired: Sign in again with `devtunnel user login -e`",
+		},
+		"connections": []map[string]any{
+			{
+				"name":       "Light",
+				"tunnel_id":  "xyz.usw2",
+				"connected":  false,
+				"last_error": "auth_expired: Sign in again with `devtunnel user login -e`",
+			},
+		},
+	})
+	if !strings.Contains(out, "[auth_expired:") || !strings.Contains(out, "disconnected: auth_expired:") {
+		t.Fatalf("expected status output to surface auth_expired while recovering, got:\n%s", out)
+	}
+}

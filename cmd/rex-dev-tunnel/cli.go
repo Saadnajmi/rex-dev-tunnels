@@ -130,7 +130,13 @@ func formatHuman(cmd string, v map[string]any) string {
 			name, _ := h["name"].(string)
 			tid, _ := h["tunnel_id"].(string)
 			port, _ := h["port"].(int)
-			fmt.Fprintf(&b, "Sharing:       %s (:%d, %s)\n", firstNonEmpty(name, "host"), port, tid)
+			ready, _ := h["ready"].(bool)
+			errStr, _ := h["last_error"].(string)
+			if !ready && errStr != "" {
+				fmt.Fprintf(&b, "Sharing:       %s (:%d, %s) [%s]\n", firstNonEmpty(name, "host"), port, tid, errStr)
+			} else {
+				fmt.Fprintf(&b, "Sharing:       %s (:%d, %s)\n", firstNonEmpty(name, "host"), port, tid)
+			}
 		} else {
 			errStr, _ := h["last_error"].(string)
 			fmt.Fprintf(&b, "Sharing:       %s\n", firstNonEmpty(errStr, "not sharing"))
@@ -148,8 +154,11 @@ func formatHuman(cmd string, v map[string]any) string {
 				tid, _ := c["tunnel_id"].(string)
 				connected, _ := c["connected"].(bool)
 				lp, _ := c["local_port"].(int)
+				errStr, _ := c["last_error"].(string)
 				if connected && lp > 0 {
 					fmt.Fprintf(&b, "%s%s -> http://127.0.0.1:%d (%s)\n", prefix, firstNonEmpty(name, tid), lp, tid)
+				} else if errStr != "" {
+					fmt.Fprintf(&b, "%s%s (disconnected: %s, %s)\n", prefix, firstNonEmpty(name, tid), errStr, tid)
 				} else {
 					fmt.Fprintf(&b, "%s%s (disconnected, %s)\n", prefix, firstNonEmpty(name, tid), tid)
 				}

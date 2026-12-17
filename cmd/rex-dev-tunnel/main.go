@@ -291,6 +291,7 @@ func runServeDaemon(devtunnelBin, rexBin, tunnelID string, port int, transport, 
 	}()
 
 	backoff := 2 * time.Second
+	authBackoff := authRecoveryMinBackoff
 	for {
 		select {
 		case <-stopCh:
@@ -320,14 +321,20 @@ func runServeDaemon(devtunnelBin, rexBin, tunnelID string, port int, transport, 
 				return 2
 			}
 			if looksLikeAuthError(err.Error()) {
-				appendBoundedLog(logPath, "auth expired: "+err.Error())
+				appendBoundedLog(logPath, fmt.Sprintf("auth expired (%v); waiting %s for recovery", err, authBackoff))
 				updateState(func(s *HostState) {
-					s.Running = false
+					s.Running = true
 					s.Ready = false
-					s.PID = 0
+					s.ChildPID = 0
 					s.LastError = "auth_expired: Sign in again with `devtunnel user login -e`"
 				})
-				return 3
+				select {
+				case <-stopCh:
+					return 0
+				case <-time.After(authBackoff):
+				}
+				authBackoff = minDuration(authBackoff*2, authRecoveryMaxBackoff)
+				continue
 			}
 			// Fail closed on any inconclusive ACL check.
 			appendBoundedLog(logPath, fmt.Sprintf("ACL check inconclusive (%v); retrying in %s", err, backoff))
@@ -388,6 +395,7 @@ func runServeDaemon(devtunnelBin, rexBin, tunnelID string, port int, transport, 
 			ticker := time.NewTicker(aclRecheckInterval)
 			defer ticker.Stop()
 			inconclusive := 0
+			hostOffline := 0
 			for {
 				select {
 				case <-stopCh:
@@ -406,9 +414,20 @@ func runServeDaemon(devtunnelBin, rexBin, tunnelID string, port int, transport, 
 						terminatePID(childPID, 3*time.Second, false)
 						return
 					}
-					err := verifyOwnerOnly(devtunnelBin, tunnelID, port)
+					hostConns, hasHostConns, err := verifyOwnerOnlyWithStatus(devtunnelBin, tunnelID, port)
 					if err == nil {
 						inconclusive = 0
+						if hasHostConns && hostConns == 0 {
+							hostOffline++
+							appendBoundedLog(logPath, fmt.Sprintf("periodic host check: 0 active host connections (%d/2)", hostOffline))
+							if hostOffline >= 2 {
+								updateState(func(s *HostState) { s.Running = true; s.Ready = false; s.LastError = "reconnecting" })
+								terminatePID(childPID, 3*time.Second, false)
+								return
+							}
+						} else {
+							hostOffline = 0
+						}
 						continue
 					}
 					if errors.Is(err, ErrACLViolation) {
@@ -436,7 +455,13 @@ func runServeDaemon(devtunnelBin, rexBin, tunnelID string, port int, transport, 
 			appendBoundedLog(logPath, line)
 			if strings.Contains(line, "Ready to accept connections") {
 				backoff = 2 * time.Second
+				authBackoff = authRecoveryMinBackoff
 				updateState(func(s *HostState) { s.Running = true; s.Ready = true; s.LastError = "" })
+			}
+			if isHostSessionAuthError(line) {
+				appendBoundedLog(logPath, "host tunnel token refresh failed; restarting devtunnel host")
+				updateState(func(s *HostState) { s.Running = true; s.Ready = false; s.LastError = "reconnecting" })
+				terminatePID(childPID, 3*time.Second, false)
 			}
 			if looksLikeAuthError(line) {
 				authFailed = true
@@ -451,13 +476,20 @@ func runServeDaemon(devtunnelBin, rexBin, tunnelID string, port int, transport, 
 		default:
 		}
 		if authFailed && tunnelAuthenticationFailed(devtunnelBin, tunnelID, logPath) {
+			appendBoundedLog(logPath, fmt.Sprintf("auth expired; waiting %s for recovery", authBackoff))
 			updateState(func(s *HostState) {
-				s.Running = false
+				s.Running = true
 				s.Ready = false
-				s.PID = 0
+				s.ChildPID = 0
 				s.LastError = "auth_expired: Sign in again with `devtunnel user login -e`"
 			})
-			return 3
+			select {
+			case <-stopCh:
+				return 0
+			case <-time.After(authBackoff):
+			}
+			authBackoff = minDuration(authBackoff*2, authRecoveryMaxBackoff)
+			continue
 		}
 		appendBoundedLog(logPath, fmt.Sprintf("devtunnel host exited; retrying in %s", backoff))
 		updateState(func(s *HostState) { s.Running = true; s.Ready = false; s.LastError = "reconnecting" })
@@ -809,6 +841,7 @@ func runConnectDaemon(devtunnelBin, rexBin, tunnelID, expectedHostID string, rem
 	}()
 
 	backoff := 2 * time.Second
+	authBackoff := authRecoveryMinBackoff
 	for {
 		select {
 		case <-stopCh:
@@ -952,6 +985,7 @@ func runConnectDaemon(devtunnelBin, rexBin, tunnelID, expectedHostID string, rem
 					continue
 				}
 				backoff = 2 * time.Second
+				authBackoff = authRecoveryMinBackoff
 				updateEntry(func(e *ClientEntry) {
 					e.Running = true
 					e.Ready = true
@@ -973,14 +1007,21 @@ func runConnectDaemon(devtunnelBin, rexBin, tunnelID, expectedHostID string, rem
 		default:
 		}
 		if authFailed && tunnelAuthenticationFailed(devtunnelBin, tunnelID, logPath) {
+			appendBoundedLog(logPath, fmt.Sprintf("auth expired; waiting %s for recovery", authBackoff))
 			updateEntry(func(e *ClientEntry) {
-				e.Running = false
+				e.Running = true
 				e.Ready = false
-				e.PID = 0
+				e.ChildPID = 0
 				e.LocalPort = 0
 				e.LastError = "auth_expired: Sign in again with `devtunnel user login -e`"
 			})
-			return 3
+			select {
+			case <-stopCh:
+				return 0
+			case <-time.After(authBackoff):
+			}
+			authBackoff = minDuration(authBackoff*2, authRecoveryMaxBackoff)
+			continue
 		}
 		appendBoundedLog(logPath, fmt.Sprintf("devtunnel connect exited; retrying in %s", backoff))
 		updateEntry(func(e *ClientEntry) { e.Running = true; e.Ready = false; e.LocalPort = 0; e.LastError = "reconnecting" })
