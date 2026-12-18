@@ -27,6 +27,7 @@ const (
 	connectionRecoveryGrace  = 30 * time.Second
 	authRecoveryMinBackoff   = 30 * time.Second
 	authRecoveryMaxBackoff   = 2 * time.Minute
+	policyRecheckInterval    = time.Minute
 )
 
 var forbiddenFlags = map[string]bool{
@@ -176,6 +177,27 @@ func isHostSessionAuthError(line string) bool {
 	low := strings.ToLower(line)
 	return strings.Contains(low, "refreshed tunnel access token is not valid") ||
 		strings.Contains(low, "error connecting host tunnel session: not authorized")
+}
+
+func tunnelRelayUsage(bin, tunnelID string) map[string]any {
+	r := runCLI([]string{bin, "show", tunnelID, "-j"}, 10*time.Second)
+	if r.ExitCode != 0 {
+		return nil
+	}
+	data, err := decodeDevtunnelJSON(r.Stdout, r.Stderr)
+	if err != nil {
+		return nil
+	}
+	tunnel, _ := data["tunnel"].(map[string]any)
+	if tunnel == nil {
+		return nil
+	}
+	up, _ := tunnel["uploadTotal"].(string)
+	down, _ := tunnel["downloadTotal"].(string)
+	if up == "" && down == "" {
+		return nil
+	}
+	return map[string]any{"upload": up, "download": down}
 }
 
 func tunnelHostConnectionCount(payload map[string]any) (int, bool) {
@@ -461,6 +483,15 @@ func verifyOwnerOnlyWithStatus(bin, tunnelID string, port int) (int, bool, error
 	}
 	hostConns, hasHostConns := tunnelHostConnectionCount(showData)
 
+	if tunnel, _ := showData["tunnel"].(map[string]any); tunnel != nil {
+		if entries, ok := tunnel["accessControl"].([]any); ok {
+			if err := validateACLPayload(map[string]any{"accessControlEntries": entries}, "tunnel "+tunnelID); err != nil {
+				return hostConns, hasHostConns, err
+			}
+			return hostConns, hasHostConns, verifyPortACL(bin, tunnelID, port)
+		}
+	}
+
 	rTun := runCLI([]string{bin, "access", "list", tunnelID, "-j"}, 15*time.Second)
 	if rTun.ExitCode != 0 {
 		return hostConns, hasHostConns, fmt.Errorf("verify tunnel ACL for %s failed: %s", tunnelID, strings.TrimSpace(firstNonEmpty(rTun.Stderr, rTun.Stdout)))
@@ -472,16 +503,19 @@ func verifyOwnerOnlyWithStatus(bin, tunnelID string, port int) (int, bool, error
 	if err := validateACLPayload(tunData, "tunnel "+tunnelID); err != nil {
 		return hostConns, hasHostConns, err
 	}
+	return hostConns, hasHostConns, verifyPortACL(bin, tunnelID, port)
+}
 
+func verifyPortACL(bin, tunnelID string, port int) error {
 	rPort := runCLI([]string{bin, "access", "list", tunnelID, "-p", strconv.Itoa(port), "-j"}, 15*time.Second)
 	if rPort.ExitCode != 0 {
-		return hostConns, hasHostConns, fmt.Errorf("verify port %d ACL for %s failed: %s", port, tunnelID, strings.TrimSpace(firstNonEmpty(rPort.Stderr, rPort.Stdout)))
+		return fmt.Errorf("verify port %d ACL for %s failed: %s", port, tunnelID, strings.TrimSpace(firstNonEmpty(rPort.Stderr, rPort.Stdout)))
 	}
 	portData, err := decodeDevtunnelJSON(rPort.Stdout, rPort.Stderr)
 	if err != nil {
-		return hostConns, hasHostConns, err
+		return err
 	}
-	return hostConns, hasHostConns, validateACLPayload(portData, fmt.Sprintf("port %d on %s", port, tunnelID))
+	return validateACLPayload(portData, fmt.Sprintf("port %d on %s", port, tunnelID))
 }
 
 func pickFreeLoopbackPort(preferred int, pinned bool) (int, error) {

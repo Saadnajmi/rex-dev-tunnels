@@ -141,6 +141,11 @@ func formatHuman(cmd string, v map[string]any) string {
 			errStr, _ := h["last_error"].(string)
 			fmt.Fprintf(&b, "Sharing:       %s\n", firstNonEmpty(errStr, "not sharing"))
 		}
+		if usage, ok := h["relay_usage"].(map[string]any); ok {
+			up, _ := usage["upload"].(string)
+			down, _ := usage["download"].(string)
+			fmt.Fprintf(&b, "Relay Usage:   %s up / %s down\n", firstNonEmpty(up, "0 MB"), firstNonEmpty(down, "0 MB"))
+		}
 		conns, _ := v["connections"].([]map[string]any)
 		if len(conns) == 0 {
 			fmt.Fprintf(&b, "Connections:   none\n")
