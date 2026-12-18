@@ -978,3 +978,20 @@ func TestStatusReportsRelayUsageAndConnectionContract(t *testing.T) {
 		t.Fatalf("expected relay usage line, got:\n%s", out)
 	}
 }
+
+func TestListMachinesHumanOutputReadsTypedSlice(t *testing.T) {
+	type machine struct {
+		TunnelID  string `json:"tunnel_id"`
+		Name      string `json:"name"`
+		Online    bool   `json:"online"`
+		Connected bool   `json:"connected"`
+		LocalPort int    `json:"local_port,omitempty"`
+	}
+	out := formatHuman("ls", map[string]any{"ok": true, "machines": []machine{
+		{TunnelID: "dark.usw2", Name: "Dark Dev Tunnel", Online: true, Connected: true, LocalPort: 17398},
+		{TunnelID: "light.usw2", Name: "Light Dev Tunnel", Online: true},
+	}})
+	if !strings.Contains(out, "Dark Dev Tunnel") || !strings.Contains(out, "connected -> http://127.0.0.1:17398") || !strings.Contains(out, "light.usw2") {
+		t.Fatalf("ls output lost the machine list:\n%s", out)
+	}
+}

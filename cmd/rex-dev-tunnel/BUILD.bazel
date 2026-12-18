@@ -8,10 +8,12 @@ go_library(
         "bridge_windows.go",
         "cli.go",
         "devtunnel.go",
+        "devtunnels_rest.go",
         "install.go",
         "main.go",
         "proc_unix.go",
         "proc_windows.go",
+        "tokensource.go",
     ],
     importpath = "github.com/Saadnajmi/rex-dev-tunnels/cmd/rex-dev-tunnel",
     visibility = ["//visibility:private"],
@@ -28,8 +30,10 @@ go_test(
     name = "rex_dev_tunnel_test",
     srcs = [
         "bridge_windows_test.go",
+        "devtunnels_rest_test.go",
         "proc_windows_test.go",
         "rex_dev_tunnel_test.go",
+        "tokensource_test.go",
     ],
     embed = [":rex_dev_tunnel_lib"],
 )

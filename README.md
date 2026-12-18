@@ -73,6 +73,8 @@ rex-dev-tunnel disconnect "Work Mac"
 
 Passing `--port` remembers that port in `host.json` across future CLI and Rex palette shares. Add `--pin-port` to fail closed if the port is busy instead of falling back to an ephemeral port (pass `--pin-port=false` to unpin).
 
+To sign in through Company Portal on macOS or WAM on Windows instead of `devtunnel`'s own browser sign-in, run `rex-dev-tunnel auth --token-source az`. See [docs/entra-broker.md](docs/entra-broker.md).
+
 `rex-dev-tunnel status --json` is a stable contract for other tools, such as `rex-stream`, that need to know whether a Rex host goes through a Dev Tunnel. Each entry in `connections` has `transport: "devtunnel"`, `tunnel_id`, `host_id`, and, while connected, `endpoint` (for example `http://127.0.0.1:17398`). `host.relay_usage` reports how much data the shared tunnel has relayed.
 
 ### Rex command palette

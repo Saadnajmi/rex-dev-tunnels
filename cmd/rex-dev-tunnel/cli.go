@@ -49,6 +49,31 @@ func discoverLocalRexEndpoint(rexBin string) (string, string, error) {
 	return "", "", fmt.Errorf("could not discover local Rex socket; pass --socket explicitly")
 }
 
+func machineMaps(v any) []map[string]any {
+	if ms, ok := v.([]map[string]any); ok {
+		return ms
+	}
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return nil
+	}
+	var ms []map[string]any
+	if err := json.Unmarshal(raw, &ms); err != nil {
+		return nil
+	}
+	return ms
+}
+
+func intField(m map[string]any, key string) int {
+	switch n := m[key].(type) {
+	case int:
+		return n
+	case float64:
+		return int(n)
+	}
+	return 0
+}
+
 func resolveConnectTarget(devtunnelBin, rexBin, query string) (string, string, int, string, error) {
 	q := strings.TrimSpace(query)
 	if q == "" {
@@ -58,7 +83,7 @@ func resolveConnectTarget(devtunnelBin, rexBin, query string) (string, string, i
 	if ok, _ := res["ok"].(bool); !ok {
 		return q, "", 0, "", nil
 	}
-	machines, _ := res["machines"].([]map[string]any)
+	machines := machineMaps(res["machines"])
 	qLow := strings.ToLower(q)
 	var partial map[string]any
 	partialCount := 0
@@ -66,9 +91,8 @@ func resolveConnectTarget(devtunnelBin, rexBin, query string) (string, string, i
 		tid, _ := m["tunnel_id"].(string)
 		name, _ := m["name"].(string)
 		if strings.EqualFold(tid, q) || strings.EqualFold(name, q) {
-			port, _ := m["remote_port"].(int)
 			hid, _ := m["host_id"].(string)
-			return tid, name, port, hid, nil
+			return tid, name, intField(m, "remote_port"), hid, nil
 		}
 		if strings.Contains(strings.ToLower(name), qLow) || strings.Contains(strings.ToLower(tid), qLow) {
 			partial = m
@@ -78,7 +102,7 @@ func resolveConnectTarget(devtunnelBin, rexBin, query string) (string, string, i
 	if partialCount == 1 {
 		tid, _ := partial["tunnel_id"].(string)
 		name, _ := partial["name"].(string)
-		port, _ := partial["remote_port"].(int)
+		port := intField(partial, "remote_port")
 		hid, _ := partial["host_id"].(string)
 		return tid, name, port, hid, nil
 	}
@@ -121,7 +145,11 @@ func formatHuman(cmd string, v map[string]any) string {
 		auth, _ := v["authenticated"].(bool)
 		user, _ := v["user"].(string)
 		if auth && user != "" {
-			fmt.Fprintf(&b, "Account:       %s\n", user)
+			if src, _ := v["token_source"].(string); src == tokenSourceAz {
+				fmt.Fprintf(&b, "Account:       %s (via az)\n", user)
+			} else {
+				fmt.Fprintf(&b, "Account:       %s\n", user)
+			}
 		} else {
 			fmt.Fprintf(&b, "Account:       not signed in\n")
 		}
@@ -194,7 +222,7 @@ func formatHuman(cmd string, v map[string]any) string {
 		return strings.TrimRight(b.String(), "\n")
 
 	case "ls", "list-machines":
-		machines, _ := v["machines"].([]map[string]any)
+		machines := machineMaps(v["machines"])
 		if len(machines) == 0 {
 			return "No shared Rex machines found."
 		}
@@ -204,7 +232,7 @@ func formatHuman(cmd string, v map[string]any) string {
 			tid, _ := m["tunnel_id"].(string)
 			online, _ := m["online"].(bool)
 			connected, _ := m["connected"].(bool)
-			lp, _ := m["local_port"].(int)
+			lp := intField(m, "local_port")
 			state := "offline"
 			if connected && lp > 0 {
 				state = fmt.Sprintf("connected -> http://127.0.0.1:%d", lp)
@@ -249,6 +277,23 @@ func formatHuman(cmd string, v map[string]any) string {
 	case "uninstall":
 		return "Uninstalled rex-dev-tunnel."
 
+	case "auth":
+		src, _ := v["token_source"].(string)
+		line := "Token source: " + src
+		if src == tokenSourceAz {
+			if ok, _ := v["authenticated"].(bool); ok {
+				user, _ := v["user"].(string)
+				line += " (signed in as " + firstNonEmpty(user, "unknown") + ")"
+			} else {
+				detail, _ := v["detail"].(string)
+				line += " (not signed in: " + detail + ")"
+			}
+		}
+		if msg, _ := v["message"].(string); msg != "" {
+			line += "\n" + msg
+		}
+		return line
+
 	default:
 		b, _ := json.Marshal(v)
 		return string(b)
@@ -269,6 +314,7 @@ Commands:
   connect <name|tunnel-id>  Connect to a shared Rex machine and print its local URL
   disconnect [name|id|--all] Disconnect from a machine (or --all)
   install / uninstall       Install or remove the Rex plugin and ~/.local/bin symlink
+  auth [--token-source SRC] Show or set where Entra tokens come from: devtunnel (default) or az
 
 Flags:
   --json                    Emit machine-readable JSON output
