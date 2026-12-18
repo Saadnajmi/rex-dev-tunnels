@@ -18,7 +18,7 @@ const (
 	tokenSourceAz               = "az"
 	devTunnelsServiceAppID      = "46da2f7e-b5ef-422a-88d4-2a7f9de6a0b2"
 	entraTokenRefreshMargin     = 5 * time.Minute
-	tunnelTokenRefreshInterval  = 12 * time.Hour
+	tunnelTokenRefreshInterval  = 20 * time.Hour
 	authSettingsFile            = "auth.json"
 	azTokenMissingLoginGuidance = "az login required: run `az login` (with `az config set core.enable_broker_on_mac=true` on macOS to use Company Portal)"
 )

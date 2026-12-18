@@ -1018,12 +1018,18 @@ func runConnectDaemon(devtunnelBin, rexBin, tunnelID, expectedHostID string, rem
 		}()
 
 		authFailed := false
+		hostChanged := false
 		scanner := bufio.NewScanner(stdout)
 		for scanner.Scan() {
 			line := scanner.Text()
 			appendBoundedLog(logPath, line)
 			if looksLikeAuthError(line) {
 				authFailed = true
+			}
+			if !hostChanged && isClientSessionHostChanged(line) {
+				hostChanged = true
+				appendBoundedLog(logPath, "host restarted with a new session key; restarting devtunnel connect")
+				terminatePID(childPID, 3*time.Second, false)
 			}
 			if strings.Contains(strings.ToLower(line), "connection to client tunnel relay closed") {
 				updateEntry(func(e *ClientEntry) {

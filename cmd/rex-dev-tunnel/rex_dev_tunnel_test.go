@@ -995,3 +995,17 @@ func TestListMachinesHumanOutputReadsTypedSlice(t *testing.T) {
 		t.Fatalf("ls output lost the machine list:\n%s", out)
 	}
 }
+
+func TestClientSessionHostChangedDetection(t *testing.T) {
+	for _, line := range []string{
+		"SSH: SshClientSession:15126536 reconnection failed: The server host key is different.",
+		"devtunnel: Error connecting client tunnel session: Not authorized0. Refreshing tunnel access token failed with error Refreshing tunnel access token is allowed only when connecting.",
+	} {
+		if !isClientSessionHostChanged(line) {
+			t.Fatalf("expected host change detection for %q", line)
+		}
+	}
+	if isClientSessionHostChanged("Connection to client tunnel relay restored.") {
+		t.Fatal("normal reconnect line must not restart the connector")
+	}
+}

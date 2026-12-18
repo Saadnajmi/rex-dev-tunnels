@@ -187,6 +187,12 @@ func looksLikeAuthError(text string) bool {
 	return false
 }
 
+func isClientSessionHostChanged(line string) bool {
+	low := strings.ToLower(line)
+	return strings.Contains(low, "server host key is different") ||
+		strings.Contains(low, "refreshing tunnel access token is allowed only when connecting")
+}
+
 func isHostSessionAuthError(line string) bool {
 	low := strings.ToLower(line)
 	return strings.Contains(low, "refreshed tunnel access token is not valid") ||

@@ -19,7 +19,9 @@ broker on Windows by default, and on macOS from version 2.91.0 when you opt in.
    `accessControl.entries` field is treated as unverified, so ACL checks still fail closed.
 4. `devtunnel host` and `devtunnel connect` run with a host-scope or connect-scope
    tunnel token (valid about 24 hours) on standard input. The supervisor issues a fresh
-   one and restarts the child every 12 hours.
+   one and restarts the child every 20 hours. Restarting `devtunnel host` gives it a new SSH
+   host key, so connected clients restart `devtunnel connect` as soon as they log the key change
+   (about a 5-second blip).
 
 `devtunnel user show` and `devtunnel user login` aren't used in this mode. The owner-only ACL
 checks, device policy checks, and destination pinning are unchanged.
