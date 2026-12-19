@@ -71,10 +71,24 @@ type CLIResult struct {
 var runCLI = defaultRunCLI
 
 func defaultRunCLI(argv []string, timeout time.Duration) CLIResult {
+	if activeTokenSource() == tokenSourceAz && servedByREST(argv) {
+		return runViaREST(argv)
+	}
+	argv, stdin, err := applyTokenSource(argv)
+	if err != nil {
+		return CLIResult{ExitCode: 1, Stderr: err.Error(), Err: err}
+	}
+	return execCLI(argv, timeout, stdin)
+}
+
+func execCLI(argv []string, timeout time.Duration, stdin string) CLIResult {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
 	configureCLICmd(cmd)
+	if stdin != "" {
+		cmd.Stdin = strings.NewReader(stdin)
+	}
 	var outBuf, errBuf bytes.Buffer
 	cmd.Stdout = &outBuf
 	cmd.Stderr = &errBuf
@@ -171,6 +185,12 @@ func looksLikeAuthError(text string) bool {
 		}
 	}
 	return false
+}
+
+func isClientSessionHostChanged(line string) bool {
+	low := strings.ToLower(line)
+	return strings.Contains(low, "server host key is different") ||
+		strings.Contains(low, "refreshing tunnel access token is allowed only when connecting")
 }
 
 func isHostSessionAuthError(line string) bool {
@@ -385,6 +405,9 @@ func checkDevicePolicy(rexBin string) (DevicePolicyResult, error) {
 }
 
 func checkAuth(bin string) AuthStatus {
+	if activeTokenSource() == tokenSourceAz {
+		return checkAzAuth()
+	}
 	r := runCLI([]string{bin, "user", "show"}, 15*time.Second)
 	combined := strings.TrimSpace(r.Stdout + "\n" + r.Stderr)
 	if r.ExitCode == 0 {

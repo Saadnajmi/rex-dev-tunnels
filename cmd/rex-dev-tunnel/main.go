@@ -349,7 +349,7 @@ func runServeDaemon(devtunnelBin, rexBin, tunnelID string, port int, transport, 
 					s.Running = true
 					s.Ready = false
 					s.ChildPID = 0
-					s.LastError = "auth_expired: Sign in again with `devtunnel user login -e`"
+					s.LastError = "auth_expired: Sign in again with " + signInHint()
 				})
 				select {
 				case <-stopCh:
@@ -371,10 +371,29 @@ func runServeDaemon(devtunnelBin, rexBin, tunnelID string, port int, transport, 
 			continue
 		}
 
-		argv := buildHostArgv(devtunnelBin, tunnelID)
+		argv, childStdin, tokErr := childTokenArgs(devtunnelBin, tunnelID, "host", buildHostArgv(devtunnelBin, tunnelID))
+		if tokErr != nil {
+			appendBoundedLog(logPath, fmt.Sprintf("host token unavailable (%v); retrying in %s", tokErr, authBackoff))
+			updateState(func(s *HostState) {
+				s.Running = true
+				s.Ready = false
+				s.ChildPID = 0
+				s.LastError = "auth_expired: " + tokErr.Error()
+			})
+			select {
+			case <-stopCh:
+				return 0
+			case <-time.After(authBackoff):
+			}
+			authBackoff = minDuration(authBackoff*2, authRecoveryMaxBackoff)
+			continue
+		}
 		appendBoundedLog(logPath, "starting: "+strings.Join(argv, " "))
 		cmd := exec.Command(argv[0], argv[1:]...)
 		configureChildCmd(cmd)
+		if childStdin != "" {
+			cmd.Stdin = strings.NewReader(childStdin)
+		}
 		stdout, err := cmd.StdoutPipe()
 		if err != nil {
 			return 1
@@ -407,8 +426,15 @@ func runServeDaemon(devtunnelBin, rexBin, tunnelID string, port int, transport, 
 
 		childDone := make(chan struct{})
 		go func() {
+			var refresh <-chan time.Time
+			if childStdin != "" {
+				refresh = time.After(tunnelTokenRefreshInterval)
+			}
 			select {
 			case <-stopCh:
+				terminatePID(childPID, 3*time.Second, false)
+			case <-refresh:
+				appendBoundedLog(logPath, "refreshing host tunnel token; restarting devtunnel host")
 				terminatePID(childPID, 3*time.Second, false)
 			case <-childDone:
 			}
@@ -506,7 +532,7 @@ func runServeDaemon(devtunnelBin, rexBin, tunnelID string, port int, transport, 
 				s.Running = true
 				s.Ready = false
 				s.ChildPID = 0
-				s.LastError = "auth_expired: Sign in again with `devtunnel user login -e`"
+				s.LastError = "auth_expired: Sign in again with " + signInHint()
 			})
 			select {
 			case <-stopCh:
@@ -568,7 +594,7 @@ func cmdShare(devtunnelBin, rexBin, sock, transport, name string, requestedPort 
 	}
 	auth := checkAuth(devtunnelBin)
 	if !auth.Authenticated {
-		return map[string]any{"ok": false, "error": "auth_required", "message": "Sign in with Microsoft (`devtunnel user login -e`) first."}
+		return authRequired(devtunnelBin, "Sign in with Microsoft ("+signInHint()+") first.")
 	}
 
 	lk, err := acquireFileLock(filepath.Join(sd, "host.lock"))
@@ -723,13 +749,13 @@ func cmdUnshare(devtunnelBin string, deleteTunnel bool) map[string]any {
 func cmdListMachines(devtunnelBin, rexBin string, excludeSelf bool) map[string]any {
 	auth := checkAuth(devtunnelBin)
 	if !auth.Authenticated {
-		return map[string]any{"ok": false, "error": "auth_required", "message": "Sign in with Microsoft (`devtunnel user login -e`) first."}
+		return authRequired(devtunnelBin, "Sign in with Microsoft ("+signInHint()+") first.")
 	}
 	r := runCLI([]string{devtunnelBin, "list", "--labels", rexLabel, "-j"}, 20*time.Second)
 	if r.ExitCode != 0 {
 		msg := strings.TrimSpace(firstNonEmpty(r.Stderr, r.Stdout))
 		if looksLikeAuthError(msg) {
-			return map[string]any{"ok": false, "error": "auth_required", "message": "Sign in again with Microsoft (`devtunnel user login -e`)."}
+			return authRequired(devtunnelBin, "Sign in again with Microsoft ("+signInHint()+").")
 		}
 		return map[string]any{"ok": false, "error": "list_failed", "message": msg}
 	}
@@ -874,10 +900,30 @@ func runConnectDaemon(devtunnelBin, rexBin, tunnelID, expectedHostID string, rem
 		default:
 		}
 
-		argv := buildConnectArgv(devtunnelBin, tunnelID)
+		argv, childStdin, tokErr := childTokenArgs(devtunnelBin, tunnelID, "connect", buildConnectArgv(devtunnelBin, tunnelID))
+		if tokErr != nil {
+			appendBoundedLog(logPath, fmt.Sprintf("connect token unavailable (%v); retrying in %s", tokErr, authBackoff))
+			updateEntry(func(e *ClientEntry) {
+				e.Running = true
+				e.Ready = false
+				e.ChildPID = 0
+				e.LocalPort = 0
+				e.LastError = "auth_expired: " + tokErr.Error()
+			})
+			select {
+			case <-stopCh:
+				return 0
+			case <-time.After(authBackoff):
+			}
+			authBackoff = minDuration(authBackoff*2, authRecoveryMaxBackoff)
+			continue
+		}
 		appendBoundedLog(logPath, "starting: "+strings.Join(argv, " "))
 		cmd := exec.Command(argv[0], argv[1:]...)
 		configureChildCmd(cmd)
+		if childStdin != "" {
+			cmd.Stdin = strings.NewReader(childStdin)
+		}
 		stdout, err := cmd.StdoutPipe()
 		if err != nil {
 			return 1
@@ -911,8 +957,15 @@ func runConnectDaemon(devtunnelBin, rexBin, tunnelID, expectedHostID string, rem
 
 		childDone := make(chan struct{})
 		go func() {
+			var refresh <-chan time.Time
+			if childStdin != "" {
+				refresh = time.After(tunnelTokenRefreshInterval)
+			}
 			select {
 			case <-stopCh:
+				terminatePID(childPID, 3*time.Second, false)
+			case <-refresh:
+				appendBoundedLog(logPath, "refreshing connect tunnel token; restarting devtunnel connect")
 				terminatePID(childPID, 3*time.Second, false)
 			case <-childDone:
 			}
@@ -965,12 +1018,18 @@ func runConnectDaemon(devtunnelBin, rexBin, tunnelID, expectedHostID string, rem
 		}()
 
 		authFailed := false
+		hostChanged := false
 		scanner := bufio.NewScanner(stdout)
 		for scanner.Scan() {
 			line := scanner.Text()
 			appendBoundedLog(logPath, line)
 			if looksLikeAuthError(line) {
 				authFailed = true
+			}
+			if !hostChanged && isClientSessionHostChanged(line) {
+				hostChanged = true
+				appendBoundedLog(logPath, "host restarted with a new session key; restarting devtunnel connect")
+				terminatePID(childPID, 3*time.Second, false)
 			}
 			if strings.Contains(strings.ToLower(line), "connection to client tunnel relay closed") {
 				updateEntry(func(e *ClientEntry) {
@@ -1038,7 +1097,7 @@ func runConnectDaemon(devtunnelBin, rexBin, tunnelID, expectedHostID string, rem
 				e.Ready = false
 				e.ChildPID = 0
 				e.LocalPort = 0
-				e.LastError = "auth_expired: Sign in again with `devtunnel user login -e`"
+				e.LastError = "auth_expired: Sign in again with " + signInHint()
 			})
 			select {
 			case <-stopCh:
@@ -1062,7 +1121,7 @@ func runConnectDaemon(devtunnelBin, rexBin, tunnelID, expectedHostID string, rem
 func cmdConnect(devtunnelBin, rexBin, tunnelID, name, expectedHostID string, remotePort int, timeout time.Duration) map[string]any {
 	auth := checkAuth(devtunnelBin)
 	if !auth.Authenticated {
-		return map[string]any{"ok": false, "error": "auth_required", "message": "Sign in with Microsoft (`devtunnel user login -e`) first."}
+		return authRequired(devtunnelBin, "Sign in with Microsoft ("+signInHint()+") first.")
 	}
 	sd, err := stateDir()
 	if err != nil {
@@ -1313,6 +1372,7 @@ func cmdStatus(devtunnelBin, rexBin string) map[string]any {
 		"ok":            true,
 		"authenticated": auth.Authenticated,
 		"user":          auth.User,
+		"token_source":  activeTokenSource(),
 		"device_policy": dp,
 		"host":          hostMap,
 		"connections":   conns,
@@ -1500,6 +1560,12 @@ func main() {
 		src := fs.String("src", "", "")
 		_ = fs.Parse(rest)
 		emit(cmd, asJSON, cmdInstall(*src, findRex(*rx)))
+
+	case "auth":
+		fs := flag.NewFlagSet(cmd, flag.ExitOnError)
+		src := fs.String("token-source", "", "")
+		_ = fs.Parse(rest)
+		emit(cmd, asJSON, cmdAuth(*src))
 
 	case "uninstall":
 		fs := flag.NewFlagSet(cmd, flag.ExitOnError)
