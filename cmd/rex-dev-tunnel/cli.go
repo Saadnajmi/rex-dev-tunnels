@@ -162,6 +162,8 @@ func formatHuman(cmd string, v map[string]any) string {
 			errStr, _ := h["last_error"].(string)
 			if !ready && errStr != "" {
 				fmt.Fprintf(&b, "Sharing:       %s (:%d, %s) [%s]\n", firstNonEmpty(name, "host"), port, tid, errStr)
+			} else if dp, _ := h["direct_port"].(int); dp > 0 {
+				fmt.Fprintf(&b, "Sharing:       %s (:%d, %s, direct on :%d)\n", firstNonEmpty(name, "host"), port, tid, dp)
 			} else {
 				fmt.Fprintf(&b, "Sharing:       %s (:%d, %s)\n", firstNonEmpty(name, "host"), port, tid)
 			}
@@ -189,6 +191,11 @@ func formatHuman(cmd string, v map[string]any) string {
 				lp, _ := c["local_port"].(int)
 				errStr, _ := c["last_error"].(string)
 				if connected && lp > 0 {
+					if da, _ := c["direct_addr"].(string); da != "" {
+						de, _ := c["direct_endpoint"].(string)
+						fmt.Fprintf(&b, "%s%s -> %s direct via %s, fallback http://127.0.0.1:%d (%s)\n", prefix, firstNonEmpty(name, tid), de, da, lp, tid)
+						continue
+					}
 					fmt.Fprintf(&b, "%s%s -> http://127.0.0.1:%d (%s)\n", prefix, firstNonEmpty(name, tid), lp, tid)
 				} else if errStr != "" {
 					fmt.Fprintf(&b, "%s%s (disconnected: %s, %s)\n", prefix, firstNonEmpty(name, tid), errStr, tid)
@@ -277,6 +284,26 @@ func formatHuman(cmd string, v map[string]any) string {
 	case "uninstall":
 		return "Uninstalled rex-dev-tunnel."
 
+	case "direct":
+		on, _ := v["direct"].(bool)
+		state := "off"
+		if on {
+			state = "on"
+		}
+		line := "Direct path: " + state
+		if ov, _ := v["overlay"].(bool); ov {
+			line += ", overlay networks allowed"
+		}
+		if addrs, ok := v["addresses"].([]string); ok && len(addrs) > 0 {
+			line += " (on-premises addresses: " + strings.Join(addrs, ", ") + ")"
+		} else {
+			line += " (no on-premises address on this machine)"
+		}
+		if msg, _ := v["message"].(string); msg != "" {
+			line += "\n" + msg
+		}
+		return line
+
 	case "auth":
 		src, _ := v["token_source"].(string)
 		line := "Token source: " + src
@@ -320,6 +347,9 @@ Commands:
   disconnect [name|id|--all] Disconnect from a machine (or --all)
   install / uninstall       Install or remove the Rex plugin and ~/.local/bin symlink
   auth [--token-source SRC] Show or set where Entra tokens come from: devtunnel (default) or az
+  direct [--enable|--disable] [--overlay=true|false]
+                            Show or set the on-premises direct path (Dev Tunnel stays the fallback).
+                            --overlay also allows 100.64.0.0/10 overlay networks such as Tailscale.
 
 Flags:
   --json                    Emit machine-readable JSON output

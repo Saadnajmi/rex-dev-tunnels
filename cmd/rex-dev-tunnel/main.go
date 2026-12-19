@@ -35,19 +35,22 @@ type HostState struct {
 	PID        int    `json:"pid,omitempty"`
 	ChildPID   int    `json:"child_pid,omitempty"`
 	LastError  string `json:"last_error,omitempty"`
+	DirectPort int    `json:"direct_port,omitempty"`
 }
 
 type ClientEntry struct {
-	TunnelID  string `json:"tunnel_id"`
-	Name      string `json:"name,omitempty"`
-	PID       int    `json:"pid,omitempty"`
-	ChildPID  int    `json:"child_pid,omitempty"`
-	Running   bool   `json:"running"`
-	Ready     bool   `json:"ready"`
-	LocalPort int    `json:"local_port,omitempty"`
-	Endpoint  string `json:"endpoint,omitempty"`
-	HostID    string `json:"host_id,omitempty"`
-	LastError string `json:"last_error,omitempty"`
+	TunnelID       string `json:"tunnel_id"`
+	Name           string `json:"name,omitempty"`
+	PID            int    `json:"pid,omitempty"`
+	ChildPID       int    `json:"child_pid,omitempty"`
+	Running        bool   `json:"running"`
+	Ready          bool   `json:"ready"`
+	LocalPort      int    `json:"local_port,omitempty"`
+	Endpoint       string `json:"endpoint,omitempty"`
+	HostID         string `json:"host_id,omitempty"`
+	LastError      string `json:"last_error,omitempty"`
+	DirectEndpoint string `json:"direct_endpoint,omitempty"`
+	DirectAddr     string `json:"direct_addr,omitempty"`
 }
 
 func clientConnectionHealth(rexBin string, entry *ClientEntry) (bool, error) {
@@ -290,7 +293,28 @@ func runServeDaemon(devtunnelBin, rexBin, tunnelID string, port int, transport, 
 			bridge = nil
 		}
 	}
+	var direct *directHost
+	startDirect := func() {
+		if direct != nil || !directEnabled() {
+			return
+		}
+		h, err := startDirectHost(devtunnelBin, tunnelID, transport, sock, logPath)
+		if err != nil {
+			appendBoundedLog(logPath, "direct path unavailable: "+err.Error())
+			return
+		}
+		direct = h
+		updateState(func(s *HostState) { s.DirectPort = h.port })
+	}
+	stopDirect := func() {
+		if direct != nil {
+			direct.Stop()
+			direct = nil
+			updateState(func(s *HostState) { s.DirectPort = 0 })
+		}
+	}
 	defer func() {
+		stopDirect()
 		stopBridge()
 		updateState(func(s *HostState) {
 			if s.PID == os.Getpid() {
@@ -312,6 +336,7 @@ func runServeDaemon(devtunnelBin, rexBin, tunnelID string, port int, transport, 
 		}
 
 		if _, err := checkDevicePolicy(rexBin); err != nil {
+			stopDirect()
 			stopBridge()
 			appendBoundedLog(logPath, fmt.Sprintf("paused by device policy (%v); rechecking in %s", err, policyRecheckInterval))
 			updateState(func(s *HostState) {
@@ -370,6 +395,8 @@ func runServeDaemon(devtunnelBin, rexBin, tunnelID string, port int, transport, 
 			backoff = minDuration(backoff*2, 30*time.Second)
 			continue
 		}
+
+		startDirect()
 
 		argv, childStdin, tokErr := childTokenArgs(devtunnelBin, tunnelID, "host", buildHostArgv(devtunnelBin, tunnelID))
 		if tokErr != nil {
@@ -891,6 +918,23 @@ func runConnectDaemon(devtunnelBin, rexBin, tunnelID, expectedHostID string, rem
 		})
 	}()
 
+	if directEnabled() {
+		directDone := make(chan struct{})
+		defer func() {
+			stop()
+			<-directDone
+		}()
+		go func() {
+			defer close(directDone)
+			runDirectClient(stopCh, devtunnelBin, rexBin, tunnelID, logPath, func() ClientEntry {
+				if e := loadClientsState(sd)[key]; e != nil {
+					return *e
+				}
+				return ClientEntry{}
+			}, updateEntry)
+		}()
+	}
+
 	backoff := 2 * time.Second
 	authBackoff := authRecoveryMinBackoff
 	for {
@@ -1337,6 +1381,10 @@ func cmdStatus(devtunnelBin, rexBin string) map[string]any {
 			item["endpoint"] = fmt.Sprintf("http://127.0.0.1:%d", v.LocalPort)
 		}
 		item["transport"] = "devtunnel"
+		if connected && v.DirectEndpoint != "" {
+			item["direct_endpoint"] = v.DirectEndpoint
+			item["direct_addr"] = v.DirectAddr
+		}
 		if v.HostID != "" {
 			item["host_id"] = v.HostID
 		}
@@ -1362,6 +1410,9 @@ func cmdStatus(devtunnelBin, rexBin string) map[string]any {
 	}
 	if host.LastError != "" {
 		hostMap["last_error"] = host.LastError
+	}
+	if hostAlive && host.DirectPort > 0 {
+		hostMap["direct_port"] = host.DirectPort
 	}
 	if auth.Authenticated && host.TunnelID != "" {
 		if usage := tunnelRelayUsage(devtunnelBin, host.TunnelID); usage != nil {
@@ -1560,6 +1611,20 @@ func main() {
 		src := fs.String("src", "", "")
 		_ = fs.Parse(rest)
 		emit(cmd, asJSON, cmdInstall(*src, findRex(*rx)))
+
+	case "direct":
+		fs := flag.NewFlagSet(cmd, flag.ExitOnError)
+		enable := fs.Bool("enable", false, "")
+		disable := fs.Bool("disable", false, "")
+		overlay := fs.Bool("overlay", false, "")
+		_ = fs.Parse(rest)
+		var overlayFlag *bool
+		fs.Visit(func(f *flag.Flag) {
+			if f.Name == "overlay" {
+				overlayFlag = overlay
+			}
+		})
+		emit(cmd, asJSON, cmdDirect(*enable, *disable, overlayFlag))
 
 	case "auth":
 		fs := flag.NewFlagSet(cmd, flag.ExitOnError)
