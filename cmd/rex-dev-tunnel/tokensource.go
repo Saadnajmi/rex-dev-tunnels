@@ -19,19 +19,21 @@ const (
 	devTunnelsServiceAppID      = "46da2f7e-b5ef-422a-88d4-2a7f9de6a0b2"
 	entraTokenRefreshMargin     = 5 * time.Minute
 	tunnelTokenRefreshInterval  = 20 * time.Hour
-	authSettingsFile            = "auth.json"
+	settingsFile                = "settings.json"
 	azTokenMissingLoginGuidance = "az login required: run `az login` (with `az config set core.enable_broker_on_mac=true` on macOS to use Company Portal)"
 )
 
-type AuthSettings struct {
-	TokenSource string `json:"token_source,omitempty"`
+type Settings struct {
+	TokenSource   string `json:"token_source,omitempty"`
+	Direct        bool   `json:"direct,omitempty"`
+	DirectOverlay bool   `json:"direct_overlay,omitempty"`
 }
 
 var tokenSourceOverride string
 
-func loadAuthSettings(sd string) AuthSettings {
-	var s AuthSettings
-	raw, err := os.ReadFile(filepath.Join(sd, authSettingsFile))
+func loadSettings(sd string) Settings {
+	var s Settings
+	raw, err := os.ReadFile(filepath.Join(sd, settingsFile))
 	if err != nil {
 		return s
 	}
@@ -39,7 +41,7 @@ func loadAuthSettings(sd string) AuthSettings {
 	return s
 }
 
-func saveAuthSettings(sd string, s AuthSettings) error {
+func saveSettings(sd string, s Settings) error {
 	if err := os.MkdirAll(sd, 0o700); err != nil {
 		return err
 	}
@@ -47,7 +49,7 @@ func saveAuthSettings(sd string, s AuthSettings) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(filepath.Join(sd, authSettingsFile), append(b, '\n'), 0o600)
+	return os.WriteFile(filepath.Join(sd, settingsFile), append(b, '\n'), 0o600)
 }
 
 func normalizeTokenSource(v string) (string, error) {
@@ -68,7 +70,7 @@ func activeTokenSource() string {
 	if err != nil {
 		return tokenSourceDevtunnel
 	}
-	src, err := normalizeTokenSource(loadAuthSettings(sd).TokenSource)
+	src, err := normalizeTokenSource(loadSettings(sd).TokenSource)
 	if err != nil {
 		return tokenSourceDevtunnel
 	}
@@ -246,7 +248,9 @@ func cmdAuth(requested string) map[string]any {
 		if err != nil {
 			return map[string]any{"ok": false, "message": err.Error()}
 		}
-		if err := saveAuthSettings(sd, AuthSettings{TokenSource: src}); err != nil {
+		settings := loadSettings(sd)
+		settings.TokenSource = src
+		if err := saveSettings(sd, settings); err != nil {
 			return map[string]any{"ok": false, "message": err.Error()}
 		}
 	}

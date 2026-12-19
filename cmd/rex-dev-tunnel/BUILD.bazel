@@ -9,6 +9,7 @@ go_library(
         "cli.go",
         "devtunnel.go",
         "devtunnels_rest.go",
+        "direct.go",
         "install.go",
         "main.go",
         "proc_unix.go",
@@ -31,6 +32,7 @@ go_test(
     srcs = [
         "bridge_windows_test.go",
         "devtunnels_rest_test.go",
+        "direct_test.go",
         "proc_windows_test.go",
         "rex_dev_tunnel_test.go",
         "tokensource_test.go",
