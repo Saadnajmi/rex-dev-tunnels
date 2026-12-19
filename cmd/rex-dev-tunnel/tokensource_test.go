@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -133,7 +134,8 @@ func TestSignInGuidanceFollowsTokenSource(t *testing.T) {
 	tokenSourceOverride = tokenSourceAz
 	res = authRequired("/opt/homebrew/bin/devtunnel", "Sign in with Microsoft ("+signInHint()+") first.")
 	cmd := res["sign_in"].([]string)
-	if len(cmd) != 2 || cmd[1] != "login" || !strings.HasSuffix(cmd[0], "az") || !strings.Contains(res["message"].(string), "az login") {
+	base := strings.TrimSuffix(strings.ToLower(filepath.Base(cmd[0])), ".cmd")
+	if len(cmd) != 2 || cmd[1] != "login" || base != "az" || !strings.Contains(res["message"].(string), "az login") {
 		t.Fatalf("az source should point at az login, got %v", res)
 	}
 }
