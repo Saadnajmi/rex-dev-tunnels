@@ -119,3 +119,21 @@ func TestChildTokenArgsMintsScopedTunnelToken(t *testing.T) {
 		t.Fatalf("devtunnel token source must leave argv alone, got %v %q %v", argv, stdin, err)
 	}
 }
+
+func TestSignInGuidanceFollowsTokenSource(t *testing.T) {
+	orig := tokenSourceOverride
+	t.Cleanup(func() { tokenSourceOverride = orig })
+
+	tokenSourceOverride = tokenSourceDevtunnel
+	res := authRequired("/opt/homebrew/bin/devtunnel", "Sign in with Microsoft ("+signInHint()+") first.")
+	if cmd := res["sign_in"].([]string); strings.Join(cmd, " ") != "/opt/homebrew/bin/devtunnel user login -e" || !strings.Contains(res["message"].(string), "devtunnel user login -e") {
+		t.Fatalf("devtunnel source should point at devtunnel sign-in, got %v", res)
+	}
+
+	tokenSourceOverride = tokenSourceAz
+	res = authRequired("/opt/homebrew/bin/devtunnel", "Sign in with Microsoft ("+signInHint()+") first.")
+	cmd := res["sign_in"].([]string)
+	if len(cmd) != 2 || cmd[1] != "login" || !strings.HasSuffix(cmd[0], "az") || !strings.Contains(res["message"].(string), "az login") {
+		t.Fatalf("az source should point at az login, got %v", res)
+	}
+}

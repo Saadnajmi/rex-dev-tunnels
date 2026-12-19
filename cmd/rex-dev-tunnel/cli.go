@@ -283,7 +283,12 @@ func formatHuman(cmd string, v map[string]any) string {
 		if src == tokenSourceAz {
 			if ok, _ := v["authenticated"].(bool); ok {
 				user, _ := v["user"].(string)
-				line += " (signed in as " + firstNonEmpty(user, "unknown") + ")"
+				detail, _ := v["detail"].(string)
+				line += " (signed in as " + firstNonEmpty(user, "unknown")
+				if detail != "" {
+					line += ", " + detail
+				}
+				line += ")"
 			} else {
 				detail, _ := v["detail"].(string)
 				line += " (not signed in: " + detail + ")"

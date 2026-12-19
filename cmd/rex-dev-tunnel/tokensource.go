@@ -202,12 +202,38 @@ func childTokenArgs(devtunnelBin, tunnelID, scope string, argv []string) ([]stri
 	return append(append([]string{}, argv...), "-t", "-"), tok + "\n", nil
 }
 
+func signInCommand(devtunnelBin string) []string {
+	if activeTokenSource() == tokenSourceAz {
+		return []string{findAz(), "login"}
+	}
+	return []string{devtunnelBin, "user", "login", "-e"}
+}
+
+func signInHint() string {
+	if activeTokenSource() == tokenSourceAz {
+		return "`az login`"
+	}
+	return "`devtunnel user login -e`"
+}
+
+func authRequired(devtunnelBin, message string) map[string]any {
+	return map[string]any{"ok": false, "error": "auth_required", "message": message, "sign_in": signInCommand(devtunnelBin)}
+}
+
 func checkAzAuth() AuthStatus {
 	if _, err := currentEntraToken(); err != nil {
 		return AuthStatus{Authenticated: false, Detail: err.Error()}
 	}
-	r := execCLI([]string{findAz(), "account", "show", "--query", "user.name", "-o", "tsv"}, 30*time.Second, "")
-	return AuthStatus{Authenticated: true, User: strings.TrimSpace(r.Stdout), Provider: "Azure CLI"}
+	r := execCLI([]string{findAz(), "account", "show", "--query", "[user.name, tenantId]", "-o", "tsv"}, 30*time.Second, "")
+	fields := strings.Fields(r.Stdout)
+	st := AuthStatus{Authenticated: true, Provider: "Azure CLI"}
+	if len(fields) > 0 {
+		st.User = fields[0]
+	}
+	if len(fields) > 1 {
+		st.Detail = "tenant " + fields[1]
+	}
+	return st
 }
 
 func cmdAuth(requested string) map[string]any {
@@ -230,9 +256,7 @@ func cmdAuth(requested string) map[string]any {
 		st := checkAzAuth()
 		res["authenticated"] = st.Authenticated
 		res["user"] = st.User
-		if !st.Authenticated {
-			res["detail"] = st.Detail
-		}
+		res["detail"] = st.Detail
 	}
 	if requested != "" {
 		res["message"] = "Restart sharing and connections (unshare/share, disconnect/connect) to use the new token source."

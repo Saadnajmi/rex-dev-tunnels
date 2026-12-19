@@ -349,7 +349,7 @@ func runServeDaemon(devtunnelBin, rexBin, tunnelID string, port int, transport, 
 					s.Running = true
 					s.Ready = false
 					s.ChildPID = 0
-					s.LastError = "auth_expired: Sign in again with `devtunnel user login -e`"
+					s.LastError = "auth_expired: Sign in again with " + signInHint()
 				})
 				select {
 				case <-stopCh:
@@ -532,7 +532,7 @@ func runServeDaemon(devtunnelBin, rexBin, tunnelID string, port int, transport, 
 				s.Running = true
 				s.Ready = false
 				s.ChildPID = 0
-				s.LastError = "auth_expired: Sign in again with `devtunnel user login -e`"
+				s.LastError = "auth_expired: Sign in again with " + signInHint()
 			})
 			select {
 			case <-stopCh:
@@ -594,7 +594,7 @@ func cmdShare(devtunnelBin, rexBin, sock, transport, name string, requestedPort 
 	}
 	auth := checkAuth(devtunnelBin)
 	if !auth.Authenticated {
-		return map[string]any{"ok": false, "error": "auth_required", "message": "Sign in with Microsoft (`devtunnel user login -e`) first."}
+		return authRequired(devtunnelBin, "Sign in with Microsoft ("+signInHint()+") first.")
 	}
 
 	lk, err := acquireFileLock(filepath.Join(sd, "host.lock"))
@@ -749,13 +749,13 @@ func cmdUnshare(devtunnelBin string, deleteTunnel bool) map[string]any {
 func cmdListMachines(devtunnelBin, rexBin string, excludeSelf bool) map[string]any {
 	auth := checkAuth(devtunnelBin)
 	if !auth.Authenticated {
-		return map[string]any{"ok": false, "error": "auth_required", "message": "Sign in with Microsoft (`devtunnel user login -e`) first."}
+		return authRequired(devtunnelBin, "Sign in with Microsoft ("+signInHint()+") first.")
 	}
 	r := runCLI([]string{devtunnelBin, "list", "--labels", rexLabel, "-j"}, 20*time.Second)
 	if r.ExitCode != 0 {
 		msg := strings.TrimSpace(firstNonEmpty(r.Stderr, r.Stdout))
 		if looksLikeAuthError(msg) {
-			return map[string]any{"ok": false, "error": "auth_required", "message": "Sign in again with Microsoft (`devtunnel user login -e`)."}
+			return authRequired(devtunnelBin, "Sign in again with Microsoft ("+signInHint()+").")
 		}
 		return map[string]any{"ok": false, "error": "list_failed", "message": msg}
 	}
@@ -1097,7 +1097,7 @@ func runConnectDaemon(devtunnelBin, rexBin, tunnelID, expectedHostID string, rem
 				e.Ready = false
 				e.ChildPID = 0
 				e.LocalPort = 0
-				e.LastError = "auth_expired: Sign in again with `devtunnel user login -e`"
+				e.LastError = "auth_expired: Sign in again with " + signInHint()
 			})
 			select {
 			case <-stopCh:
@@ -1121,7 +1121,7 @@ func runConnectDaemon(devtunnelBin, rexBin, tunnelID, expectedHostID string, rem
 func cmdConnect(devtunnelBin, rexBin, tunnelID, name, expectedHostID string, remotePort int, timeout time.Duration) map[string]any {
 	auth := checkAuth(devtunnelBin)
 	if !auth.Authenticated {
-		return map[string]any{"ok": false, "error": "auth_required", "message": "Sign in with Microsoft (`devtunnel user login -e`) first."}
+		return authRequired(devtunnelBin, "Sign in with Microsoft ("+signInHint()+") first.")
 	}
 	sd, err := stateDir()
 	if err != nil {

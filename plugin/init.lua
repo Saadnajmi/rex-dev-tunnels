@@ -74,14 +74,17 @@ function M.setup(opts)
     return { ok = true, raw = out }
   end
 
-  local function open_login_tab()
+  local function open_login_tab(command)
+    if type(command) ~= "table" or #command == 0 then
+      command = { devtunnel_bin(), "user", "login", "-e" }
+    end
     local _, err = rex.session.new_window{
       window_label = "Dev Tunnel Sign In",
       focus = true,
       layout = rex.layout.block{
         flavor = "com.superlogical.terminal.shell",
         options = {
-          command = { devtunnel_bin(), "user", "login", "-e" },
+          command = command,
           exit = { on_completion = false },
         },
       },
@@ -89,7 +92,7 @@ function M.setup(opts)
     if err ~= nil then error("devtunnel: " .. tostring(err), 0) end
   end
 
-  local function prompt_sign_in()
+  local function prompt_sign_in(res)
     local choice = rex.ui.pick{
       title = "Sign In",
       placeholder = "Select",
@@ -99,7 +102,7 @@ function M.setup(opts)
       },
     }
     if choice == "login" then
-      open_login_tab()
+      open_login_tab(res and res.sign_in)
       return { ok = false, note = "Complete browser sign-in, then run the action again." }
     end
     return { ok = false, note = "Sign-in canceled." }
@@ -255,7 +258,7 @@ function M.setup(opts)
         table.insert(cmd, tostring(math.floor(args.port)))
       end
       local res = run_helper(cmd, 35)
-      if res.error == "auth_required" then return prompt_sign_in() end
+      if res.error == "auth_required" then return prompt_sign_in(res) end
       if not res.ok then error("devtunnel: " .. (res.message or "share failed"), 0) end
       local display_name = res.name or "this computer"
       local user_part = res.user and (" as " .. res.user) or ""
@@ -301,7 +304,7 @@ function M.setup(opts)
       local tid, name = args.tunnel_id, args.name
       if not tid then
         local listing = run_helper({ "list-machines" }, 25)
-        if listing.error == "auth_required" then return prompt_sign_in() end
+        if listing.error == "auth_required" then return prompt_sign_in(listing) end
         if not listing.ok then error("devtunnel: " .. (listing.message or "failed to list machines"), 0) end
         local machines = listing.machines or {}
         if #machines == 0 then
@@ -331,7 +334,7 @@ function M.setup(opts)
         table.insert(cmd, trim(name))
       end
       local res = run_helper(cmd, 35)
-      if res.error == "auth_required" then return prompt_sign_in() end
+      if res.error == "auth_required" then return prompt_sign_in(res) end
       if not res.ok then error("devtunnel: " .. (res.message or "connect failed"), 0) end
 
       local label = res.name or name or tid
