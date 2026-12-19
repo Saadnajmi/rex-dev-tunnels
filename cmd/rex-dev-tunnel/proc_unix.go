@@ -114,6 +114,8 @@ func terminatePID(pid int, timeout time.Duration, requireHelper bool) {
 	}
 }
 
+func configureCLICmd(_ *exec.Cmd) {}
+
 func configureChildCmd(cmd *exec.Cmd) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 }

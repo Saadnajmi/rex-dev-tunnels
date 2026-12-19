@@ -128,14 +128,16 @@ func terminatePID(pid int, _ time.Duration, requireHelper bool) {
 	_ = defaultRunCLI([]string{"taskkill", "/PID", strconv.Itoa(pid), "/T", "/F"}, 5*time.Second)
 }
 
+func configureCLICmd(cmd *exec.Cmd) {
+	const createNoWindow = 0x08000000
+	// A console executable started by a detached supervisor otherwise opens a window.
+	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: createNoWindow}
+}
+
 func configureChildCmd(cmd *exec.Cmd) {
-	const (
-		createNewProcessGroup = 0x00000200
-		createNoWindow        = 0x08000000
-	)
-	cmd.SysProcAttr = &syscall.SysProcAttr{
-		CreationFlags: createNewProcessGroup | createNoWindow,
-	}
+	const createNewProcessGroup = 0x00000200
+	configureCLICmd(cmd)
+	cmd.SysProcAttr.CreationFlags |= createNewProcessGroup
 }
 
 func spawnDetached(argv []string) (int, error) {

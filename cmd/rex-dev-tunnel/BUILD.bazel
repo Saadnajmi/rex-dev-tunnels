@@ -28,6 +28,7 @@ go_test(
     name = "rex_dev_tunnel_test",
     srcs = [
         "bridge_windows_test.go",
+        "proc_windows_test.go",
         "rex_dev_tunnel_test.go",
     ],
     embed = [":rex_dev_tunnel_lib"],
