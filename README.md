@@ -73,6 +73,8 @@ rex-dev-tunnel disconnect "Work Mac"
 
 Passing `--port` remembers that port in `host.json` across future CLI and Rex palette shares. Add `--pin-port` to fail closed if the port is busy instead of falling back to an ephemeral port (pass `--pin-port=false` to unpin).
 
+`rex-dev-tunnel status --json` is a stable contract for other tools, such as `rex-stream`, that need to know whether a Rex host goes through a Dev Tunnel. Each entry in `connections` has `transport: "devtunnel"`, `tunnel_id`, `host_id`, and, while connected, `endpoint` (for example `http://127.0.0.1:17398`). `host.relay_usage` reports how much data the shared tunnel has relayed.
+
 ### Rex command palette
 
 1. On the computer you want to reach, open the Rex command palette and run **Microsoft Dev Tunnels: Share**.
@@ -93,7 +95,7 @@ If reconnection selects a different local port, the supervisor updates only exis
 Read these limits before you use this plugin on a work machine:
 
 - **Owner-only access.** Every tunnel is private to your account. The plugin never passes `--allow-anonymous`, `--allow-org`, or `--repo`.
-- **Automatic ACL and device-policy checks.** Before hosting and every 5 minutes while sharing, `rex-dev-tunnel` checks that the tunnel has only your Rex port, no non-owner access rules, and (on Rex `1.0.2-preview.2+`) that `rex server device-policy --json` allows remote access. If a check fails, sharing stops.
+- **Automatic ACL and device-policy checks.** Before hosting and every 5 minutes while sharing, `rex-dev-tunnel` checks that the tunnel has only your Rex port and no non-owner access rules. If that check fails, sharing stops. On Rex `1.0.2-preview.2+` it also checks every minute that `rex server device-policy --json` allows remote access. While the policy turns remote access off, sharing pauses (the tunnel host and the local bridge both stop) and resumes on its own within about a minute of the policy allowing it again.
 - **No anonymous Rex listener.** On the host, `rex-dev-tunnel` bridges `127.0.0.1` to Rex's local Unix socket on macOS and Linux, or named pipe on Windows. Rex still identifies callers by your OS account.
 - **Single-user machines only.** While sharing or connected, any local process or other user on that machine can reach the `127.0.0.1` port and act as you on the host Rex server. Do not use this plugin on shared multi-user machines.
 - **Destination pinning.** On first connect, `rex-dev-tunnel` runs `rex whoami --json` on the forwarded port and pins the remote server's `host_id` to that tunnel. Later reconnects reject a different server.

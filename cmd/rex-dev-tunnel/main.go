@@ -271,15 +271,27 @@ func runServeDaemon(devtunnelBin, rexBin, tunnelID string, port int, transport, 
 	}
 	defer job.Close()
 
-	bridge := &LocalBridge{Port: port, TargetTransport: transport, TargetAddr: sock}
-	if err := bridge.Start(); err != nil {
-		appendBoundedLog(logPath, "bridge failed: "+err.Error())
-		updateState(func(s *HostState) { s.Running = false; s.PID = 0; s.LastError = "bridge_error: " + err.Error() })
-		return 1
+	var bridge *LocalBridge
+	startBridge := func() error {
+		if bridge != nil {
+			return nil
+		}
+		b := &LocalBridge{Port: port, TargetTransport: transport, TargetAddr: sock}
+		if err := b.Start(); err != nil {
+			return err
+		}
+		bridge = b
+		appendBoundedLog(logPath, fmt.Sprintf("bridge listening 127.0.0.1:%d -> %s://%s", port, transport, sock))
+		return nil
 	}
-	appendBoundedLog(logPath, fmt.Sprintf("bridge listening 127.0.0.1:%d -> %s://%s", port, transport, sock))
+	stopBridge := func() {
+		if bridge != nil {
+			bridge.Stop()
+			bridge = nil
+		}
+	}
 	defer func() {
-		bridge.Stop()
+		stopBridge()
 		updateState(func(s *HostState) {
 			if s.PID == os.Getpid() {
 				s.Running = false
@@ -300,14 +312,25 @@ func runServeDaemon(devtunnelBin, rexBin, tunnelID string, port int, transport, 
 		}
 
 		if _, err := checkDevicePolicy(rexBin); err != nil {
-			appendBoundedLog(logPath, "policy violation: "+err.Error())
+			stopBridge()
+			appendBoundedLog(logPath, fmt.Sprintf("paused by device policy (%v); rechecking in %s", err, policyRecheckInterval))
 			updateState(func(s *HostState) {
-				s.Running = false
+				s.Running = true
 				s.Ready = false
-				s.PID = 0
+				s.ChildPID = 0
 				s.LastError = "policy_violation: " + err.Error()
 			})
-			return 2
+			select {
+			case <-stopCh:
+				return 0
+			case <-time.After(policyRecheckInterval):
+			}
+			continue
+		}
+		if err := startBridge(); err != nil {
+			appendBoundedLog(logPath, "bridge failed: "+err.Error())
+			updateState(func(s *HostState) { s.Running = false; s.PID = 0; s.LastError = "bridge_error: " + err.Error() })
+			return 1
 		}
 		if err := verifyOwnerOnly(devtunnelBin, tunnelID, port); err != nil {
 			if errors.Is(err, ErrACLViolation) {
@@ -394,6 +417,8 @@ func runServeDaemon(devtunnelBin, rexBin, tunnelID string, port int, transport, 
 		go func() {
 			ticker := time.NewTicker(aclRecheckInterval)
 			defer ticker.Stop()
+			policyTicker := time.NewTicker(policyRecheckInterval)
+			defer policyTicker.Stop()
 			inconclusive := 0
 			hostOffline := 0
 			for {
@@ -402,18 +427,18 @@ func runServeDaemon(devtunnelBin, rexBin, tunnelID string, port int, transport, 
 					return
 				case <-childDone:
 					return
-				case <-ticker.C:
+				case <-policyTicker.C:
 					if _, err := checkDevicePolicy(rexBin); err != nil {
 						appendBoundedLog(logPath, "periodic policy violation: "+err.Error())
 						updateState(func(s *HostState) {
-							s.Running = false
+							s.Running = true
 							s.Ready = false
 							s.LastError = "policy_violation: " + err.Error()
 						})
-						stop()
 						terminatePID(childPID, 3*time.Second, false)
 						return
 					}
+				case <-ticker.C:
 					hostConns, hasHostConns, err := verifyOwnerOnlyWithStatus(devtunnelBin, tunnelID, port)
 					if err == nil {
 						inconclusive = 0
@@ -1250,7 +1275,9 @@ func cmdStatus(devtunnelBin, rexBin string) map[string]any {
 		}
 		if connected {
 			item["local_port"] = v.LocalPort
+			item["endpoint"] = fmt.Sprintf("http://127.0.0.1:%d", v.LocalPort)
 		}
+		item["transport"] = "devtunnel"
 		if v.HostID != "" {
 			item["host_id"] = v.HostID
 		}
@@ -1276,6 +1303,11 @@ func cmdStatus(devtunnelBin, rexBin string) map[string]any {
 	}
 	if host.LastError != "" {
 		hostMap["last_error"] = host.LastError
+	}
+	if auth.Authenticated && host.TunnelID != "" {
+		if usage := tunnelRelayUsage(devtunnelBin, host.TunnelID); usage != nil {
+			hostMap["relay_usage"] = usage
+		}
 	}
 	return map[string]any{
 		"ok":            true,

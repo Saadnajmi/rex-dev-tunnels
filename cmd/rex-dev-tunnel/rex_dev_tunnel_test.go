@@ -916,3 +916,65 @@ func TestHostSessionAuthAndStatusRecoveryFormatting(t *testing.T) {
 		t.Fatalf("expected status output to surface auth_expired while recovering, got:\n%s", out)
 	}
 }
+
+func TestVerifyOwnerOnlyUsesShowAccessControlWhenPresent(t *testing.T) {
+	orig := runCLI
+	defer func() { runCLI = orig }()
+
+	for _, tc := range []struct {
+		name      string
+		show      string
+		wantCalls int
+		violation bool
+	}{
+		{"owner-only", `{"tunnel":{"hostConnections":1,"ports":[{"portNumber":17397}],"accessControl":[]}}`, 2, false},
+		{"tenant-entry", `{"tunnel":{"hostConnections":1,"ports":[{"portNumber":17397}],"accessControl":[{"type":"Tenant"}]}}`, 1, true},
+		{"no-acl-field", `{"tunnel":{"hostConnections":1,"ports":[{"portNumber":17397}]}}`, 3, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			calls := 0
+			runCLI = func(argv []string, _ time.Duration) CLIResult {
+				calls++
+				if argv[1] == "show" {
+					return CLIResult{Stdout: tc.show}
+				}
+				return CLIResult{Stdout: `{"accessControlEntries":[]}`}
+			}
+			hc, ok, err := verifyOwnerOnlyWithStatus("devtunnel", "tid.usw2", 17397)
+			if errors.Is(err, ErrACLViolation) != tc.violation || (!tc.violation && err != nil) {
+				t.Fatalf("violation=%v, got err=%v", tc.violation, err)
+			}
+			if calls != tc.wantCalls {
+				t.Fatalf("devtunnel calls=%d, want %d", calls, tc.wantCalls)
+			}
+			if !ok || hc != 1 {
+				t.Fatalf("hostConnections=(%d, %v), want (1, true)", hc, ok)
+			}
+		})
+	}
+}
+
+func TestStatusReportsRelayUsageAndConnectionContract(t *testing.T) {
+	orig := runCLI
+	defer func() { runCLI = orig }()
+	runCLI = func(argv []string, _ time.Duration) CLIResult {
+		return CLIResult{Stdout: `{"tunnel":{"uploadTotal":"44 MB","downloadTotal":"79 MB"}}`}
+	}
+	usage := tunnelRelayUsage("devtunnel", "tid.usw2")
+	if usage["upload"] != "44 MB" || usage["download"] != "79 MB" {
+		t.Fatalf("unexpected relay usage %v", usage)
+	}
+	out := formatHuman("status", map[string]any{
+		"ok":            true,
+		"authenticated": true,
+		"user":          "alice@contoso.com",
+		"host": map[string]any{
+			"sharing": true, "ready": true, "name": "Dark", "port": 17397, "tunnel_id": "abc.usw2",
+			"relay_usage": usage,
+		},
+		"connections": []map[string]any{},
+	})
+	if !strings.Contains(out, "Relay Usage:   44 MB up / 79 MB down") {
+		t.Fatalf("expected relay usage line, got:\n%s", out)
+	}
+}
