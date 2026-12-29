@@ -83,7 +83,7 @@ To sign in through Company Portal on macOS or WAM on Windows instead of `devtunn
 
 1. On the computer you want to reach, open the Rex command palette and run **Microsoft Dev Tunnels: Share**.
 2. On your other computer, open the Rex command palette and run **Microsoft Dev Tunnels: Connect…**.
-3. Pick the shared computer from the list. On first connect, the plugin copies the local URL and opens **Add Remote Host…**.
+3. Pick the shared computer from the list. The plugin saves the host and asks Rex to connect by name. Use that named sidebar entry when reconnecting. If the plugin can't request a connection, it shows the local URL for manual setup.
 
 If your sign-in expires, Rex prompts you to sign in again in your browser.
 
@@ -93,6 +93,7 @@ Status, discovery, and Connect verify the forwarded Rex endpoint against its pin
 The client supervisor checks health every 5 seconds, clears readiness when the relay disconnects, and restarts a connector that stays unhealthy for 30 seconds, using the existing retry backoff.
 Brief interruptions can recover without replacing the connector. Session-level authentication errors are confirmed with a fresh service query before either supervisor reports expired credentials; ACL and device-policy checks still fail closed.
 If reconnection selects a different local port, the supervisor updates only existing Rex host entries with the same pinned identity and previous loopback endpoint, preserving their labels and other addresses.
+An entry added manually by URL may still point to the old port. Use the named host instead of adding the new URL again.
 
 ## Security
 
