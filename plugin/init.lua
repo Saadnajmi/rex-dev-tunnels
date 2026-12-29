@@ -204,8 +204,8 @@ function M.setup(opts)
 
   local function queue_gui_action(ctx, action, args)
     if rex.client and type(rex.client.queue) == "function" then
-      local ok = pcall(rex.client.queue, action, args)
-      if ok then return true end
+      local ok, result, err = pcall(rex.client.queue, action, args)
+      if ok and result ~= false and err == nil then return true end
     end
     if not ctx or not ctx.client_id then return false end
     local params = {
@@ -223,15 +223,20 @@ function M.setup(opts)
     return queue_gui_action(ctx, action, args)
   end
 
-  local function show_copy_dialog(ctx, endpoint)
-    copy_to_clipboard(endpoint)
+  local function show_copy_dialog(ctx, endpoint, copied, can_open_add)
+    if copied == nil then copied = copy_to_clipboard(endpoint) end
+    local items = {
+      { id = "add", title = "Add Remote Host…", detail = "Paste URL" },
+      { id = "done", title = "Done", detail = "In sidebar" },
+    }
+    -- Opening Add Remote Host uses the same GUI request that just failed, so offer only the manual step.
+    if can_open_add == false then
+      items = { { id = "done", title = "Done", detail = "Open Add Remote Host… and paste URL" } }
+    end
     local next_step = rex.ui.pick{
-      title = "URL Copied",
+      title = copied and "URL Copied" or "Tunnel URL",
       placeholder = tostring(endpoint),
-      items = {
-        { id = "add", title = "Add Remote Host…", detail = "Paste URL" },
-        { id = "done", title = "Done", detail = "In sidebar" },
-      },
+      items = items,
     }
     if next_step == "add" then
       return queue_gui_action(ctx, "client.host.add", nil)
@@ -342,14 +347,10 @@ function M.setup(opts)
       res.rex_host_label = rex_label
       res.copied = copy_to_clipboard(res.endpoint)
       local clip_note = res.copied and " (copied to clipboard)" or ""
-      res.message = "Tunnel ready for '" .. rex_label .. "' at " .. tostring(res.endpoint) .. clip_note .. ". Paste into Add Remote Host once."
-      if is_interactive_ui(ctx) then
-        res.add_host_opened = show_copy_dialog(ctx, res.endpoint)
-        if not res.add_host_opened then
-          res.gui_connected = try_gui_host_action(ctx, "client.host.connect", rex_label)
-        end
-      else
-        res.gui_connected = try_gui_host_action(ctx, "client.host.connect", rex_label)
+      res.message = "Tunnel ready for '" .. rex_label .. "' at " .. tostring(res.endpoint) .. clip_note .. "."
+      res.gui_connected = try_gui_host_action(ctx, "client.host.connect", rex_label)
+      if not res.gui_connected and is_interactive_ui(ctx) then
+        show_copy_dialog(ctx, res.endpoint, res.copied, false)
       end
       return res
     end,
