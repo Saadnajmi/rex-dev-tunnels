@@ -36,6 +36,9 @@ type HostState struct {
 	ChildPID   int    `json:"child_pid,omitempty"`
 	LastError  string `json:"last_error,omitempty"`
 	DirectPort int    `json:"direct_port,omitempty"`
+	// Restore records that the user wants this share back after the supervisor stops for any reason
+	// other than unshare or a fail-closed security check.
+	Restore bool `json:"restore,omitempty"`
 }
 
 type ClientEntry struct {
@@ -51,6 +54,7 @@ type ClientEntry struct {
 	LastError      string `json:"last_error,omitempty"`
 	DirectEndpoint string `json:"direct_endpoint,omitempty"`
 	DirectAddr     string `json:"direct_addr,omitempty"`
+	Restore        bool   `json:"restore,omitempty"`
 }
 
 func clientConnectionHealth(rexBin string, entry *ClientEntry) (bool, error) {
@@ -364,6 +368,7 @@ func runServeDaemon(devtunnelBin, rexBin, tunnelID string, port int, transport, 
 					s.Running = false
 					s.Ready = false
 					s.PID = 0
+					s.Restore = false
 					s.LastError = "acl_violation: " + err.Error()
 				})
 				return 2
@@ -510,7 +515,12 @@ func runServeDaemon(devtunnelBin, rexBin, tunnelID string, port int, transport, 
 					}
 					if errors.Is(err, ErrACLViolation) {
 						appendBoundedLog(logPath, "periodic ACL violation: "+err.Error())
-						updateState(func(s *HostState) { s.Running = false; s.Ready = false; s.LastError = "acl_violation: " + err.Error() })
+						updateState(func(s *HostState) {
+							s.Running = false
+							s.Ready = false
+							s.Restore = false
+							s.LastError = "acl_violation: " + err.Error()
+						})
 						stop()
 						terminatePID(childPID, 3*time.Second, false)
 						return
@@ -604,6 +614,16 @@ func resolveSharePort(st HostState, requested *int, pinFlag *bool) (int, bool, e
 }
 
 func cmdShare(devtunnelBin, rexBin, sock, transport, name string, requestedPort *int, pinFlag *bool, expiration string, timeout time.Duration) map[string]any {
+	return shareTunnel(devtunnelBin, rexBin, sock, transport, name, requestedPort, pinFlag, expiration, timeout, "")
+}
+
+// errNotRestoring means the user stopped a share or connection after the restore loop decided to
+// bring it back.
+const errNotRestoring = "not_restoring"
+
+// shareTunnel with restoreTunnelID set only restarts that saved share, and only while it is still
+// marked for restore. The check runs under host.lock, so a concurrent unshare wins.
+func shareTunnel(devtunnelBin, rexBin, sock, transport, name string, requestedPort *int, pinFlag *bool, expiration string, timeout time.Duration, restoreTunnelID string) map[string]any {
 	if strings.TrimSpace(sock) == "" {
 		tr, addr, err := discoverLocalRexEndpoint(rexBin)
 		if err != nil {
@@ -629,6 +649,10 @@ func cmdShare(devtunnelBin, rexBin, sock, transport, name string, requestedPort 
 		return map[string]any{"ok": false, "message": err.Error()}
 	}
 	st := loadHostState(sd)
+	if restoreTunnelID != "" && (!st.Restore || st.TunnelID != restoreTunnelID) {
+		lk.Release()
+		return map[string]any{"ok": false, "error": errNotRestoring, "message": "sharing was stopped before it could be restored"}
+	}
 	preferredPort, pinned, err := resolveSharePort(st, requestedPort, pinFlag)
 	if err != nil {
 		lk.Release()
@@ -695,6 +719,7 @@ func cmdShare(devtunnelBin, rexBin, sock, transport, name string, requestedPort 
 		Running:    true,
 		Ready:      false,
 		PID:        pid,
+		Restore:    true,
 	}
 	_ = saveHostState(sd, st)
 	lk.Release()
@@ -736,6 +761,10 @@ func cmdUnshare(devtunnelBin string, deleteTunnel bool) map[string]any {
 	}
 	st := loadHostState(sd)
 	pid := st.PID
+	if st.Restore {
+		st.Restore = false
+		_ = saveHostState(sd, st)
+	}
 	lk.Release()
 
 	if pid > 0 {
@@ -1106,6 +1135,7 @@ func runConnectDaemon(devtunnelBin, rexBin, tunnelID, expectedHostID string, rem
 						e.LastError = err.Error()
 					})
 					if strings.Contains(err.Error(), "destination mismatch") || strings.Contains(err.Error(), "empty host_id") {
+						updateEntry(func(e *ClientEntry) { e.Restore = false })
 						stop()
 						terminatePID(childPID, 3*time.Second, false)
 						break
@@ -1163,6 +1193,12 @@ func runConnectDaemon(devtunnelBin, rexBin, tunnelID, expectedHostID string, rem
 }
 
 func cmdConnect(devtunnelBin, rexBin, tunnelID, name, expectedHostID string, remotePort int, timeout time.Duration) map[string]any {
+	return connectTunnel(devtunnelBin, rexBin, tunnelID, name, expectedHostID, remotePort, timeout, false)
+}
+
+// connectTunnel with restoreOnly set reconnects only a saved connection that is still marked for
+// restore. The check runs under clients.lock, so a concurrent disconnect or --forget wins.
+func connectTunnel(devtunnelBin, rexBin, tunnelID, name, expectedHostID string, remotePort int, timeout time.Duration, restoreOnly bool) map[string]any {
 	auth := checkAuth(devtunnelBin)
 	if !auth.Authenticated {
 		return authRequired(devtunnelBin, "Sign in with Microsoft ("+signInHint()+") first.")
@@ -1182,6 +1218,10 @@ func cmdConnect(devtunnelBin, rexBin, tunnelID, name, expectedHostID string, rem
 		}
 		all = loadClientsState(sd)
 		entry = all[key]
+		if restoreOnly && (entry == nil || !entry.Restore) {
+			lk.Release()
+			return map[string]any{"ok": false, "error": errNotRestoring, "message": "connection was stopped before it could be restored"}
+		}
 		if entry == nil {
 			entry = &ClientEntry{TunnelID: tunnelID}
 			all[key] = entry
@@ -1237,6 +1277,7 @@ func cmdConnect(devtunnelBin, rexBin, tunnelID, name, expectedHostID string, rem
 		entry.Name = name
 		entry.PID = pid
 		entry.Running = true
+		entry.Restore = true
 		entry.Ready = false
 		entry.LocalPort = 0
 		entry.LastError = ""
@@ -1290,7 +1331,11 @@ func cmdDisconnect(tunnelID string, disconnectAll, forget bool) map[string]any {
 		if disconnectAll || v.TunnelID == tunnelID || k == tunnelID {
 			killed[k] = v.PID
 			removedName = v.Name
+			v.Restore = false
 		}
+	}
+	if len(killed) > 0 {
+		_ = saveClientsState(sd, all)
 	}
 	lk.Release()
 
@@ -1631,6 +1676,20 @@ func main() {
 		src := fs.String("token-source", "", "")
 		_ = fs.Parse(rest)
 		emit(cmd, asJSON, cmdAuth(*src))
+
+	case "autostart":
+		fs := flag.NewFlagSet(cmd, flag.ExitOnError)
+		dt := fs.String("devtunnel", globalDT, "")
+		rx := fs.String("rex", globalRex, "")
+		_ = fs.Parse(rest)
+		emit(cmd, asJSON, cmdAutostart(fs.Arg(0), findDevtunnel(*dt), findRex(*rx)))
+
+	case "_restore-daemon":
+		fs := flag.NewFlagSet(cmd, flag.ExitOnError)
+		dt := fs.String("devtunnel", globalDT, "")
+		rx := fs.String("rex", globalRex, "")
+		_ = fs.Parse(rest)
+		os.Exit(runRestoreDaemon(findDevtunnel(*dt), findRex(*rx)))
 
 	case "uninstall":
 		fs := flag.NewFlagSet(cmd, flag.ExitOnError)
