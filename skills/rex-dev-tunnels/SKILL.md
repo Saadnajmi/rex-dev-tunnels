@@ -30,6 +30,10 @@ rex-dev-tunnel connect "Work Mac" --json
 # Disconnect one machine or all machines (add --forget to clear saved host_id pin)
 rex-dev-tunnel disconnect "Work Mac" --json
 rex-dev-tunnel disconnect --all --json
+
+# Bring shares and connections back after a reboot or crash (macOS); omit the action to see what it restores
+rex-dev-tunnel autostart enable --json
+rex-dev-tunnel autostart disable --json
 ```
 
 ## Using a connected machine with `rex`

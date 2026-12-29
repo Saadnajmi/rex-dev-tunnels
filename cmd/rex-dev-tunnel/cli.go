@@ -284,6 +284,24 @@ func formatHuman(cmd string, v map[string]any) string {
 	case "uninstall":
 		return "Uninstalled rex-dev-tunnel."
 
+	case "autostart":
+		on, _ := v["enabled"].(bool)
+		if !on {
+			return "Autostart: off"
+		}
+		items, _ := v["restores"].([]map[string]any)
+		if len(items) == 0 {
+			return "Autostart: on (nothing to restore yet; share or connect to add)"
+		}
+		lines := []string{"Autostart: on. Restores:"}
+		for _, it := range items {
+			kind, _ := it["kind"].(string)
+			name, _ := it["name"].(string)
+			tid, _ := it["tunnel_id"].(string)
+			lines = append(lines, fmt.Sprintf("  %-8s %s (%s)", kind, firstNonEmpty(name, tid), tid))
+		}
+		return strings.Join(lines, "\n")
+
 	case "direct":
 		on, _ := v["direct"].(bool)
 		state := "off"
@@ -346,6 +364,8 @@ Commands:
   connect <name|tunnel-id>  Connect to a shared Rex machine and print its local URL
   disconnect [name|id|--all] Disconnect from a machine (or --all)
   install / uninstall       Install or remove the Rex plugin and ~/.local/bin symlink
+  autostart [enable|disable] Show or set whether shares and connections come back after a reboot
+                            or crash (macOS). Stop them with unshare or disconnect to keep them off.
   auth [--token-source SRC] Show or set where Entra tokens come from: devtunnel (default) or az
   direct [--enable|--disable] [--overlay=true|false]
                             Show or set the on-premises direct path (Dev Tunnel stays the fallback).

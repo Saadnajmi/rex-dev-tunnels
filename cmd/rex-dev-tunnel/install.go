@@ -182,6 +182,7 @@ func writePrivateBytes(path string, data []byte) error {
 }
 
 func cmdUninstall(devtunnelBin, rexBin string) map[string]any {
+	_ = autostartRemove()
 	_ = cmdUnshare(devtunnelBin, false)
 	_ = cmdDisconnect("", true, false)
 

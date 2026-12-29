@@ -94,6 +94,16 @@ The client supervisor checks health every 5 seconds, clears readiness when the r
 Brief interruptions can recover without replacing the connector. Session-level authentication errors are confirmed with a fresh service query before either supervisor reports expired credentials; ACL and device-policy checks still fail closed.
 If reconnection selects a different local port, the supervisor updates only existing Rex host entries with the same pinned identity and previous loopback endpoint, preserving their labels and other addresses.
 
+### After a reboot
+
+The supervisors above stop when the machine restarts or you log out. To bring your shares and connections back at login, run this once on each machine:
+
+```bash
+rex-dev-tunnel autostart enable
+```
+
+This installs a per-user login agent (macOS only for now) that restarts the share and each connection you started, as soon as Rex and your sign-in are available. It also restarts any that stop later, for example after a crash. It skips anything you stopped with `unshare` or `disconnect`, and anything a supervisor stopped because a security check failed. Run `rex-dev-tunnel autostart` to see what it will restore and `rex-dev-tunnel autostart disable` to remove it. `uninstall` removes it too.
+
 ## Security
 
 Read these limits before you use this plugin on a work machine:
@@ -112,6 +122,8 @@ Read these limits before you use this plugin on a work machine:
 | macOS | arm64, amd64 | Supported | Supported |
 | Linux | amd64, arm64 | Supported | Supported |
 | Windows | amd64, arm64 | Experimental | Experimental |
+
+`autostart` is macOS only for now.
 
 ## Rex actions
 

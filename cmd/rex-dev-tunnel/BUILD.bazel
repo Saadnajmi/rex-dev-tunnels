@@ -3,6 +3,9 @@ load("@rules_go//go:def.bzl", "go_binary", "go_cross_binary", "go_library", "go_
 go_library(
     name = "rex_dev_tunnel_lib",
     srcs = [
+        "autostart.go",
+        "autostart_darwin.go",
+        "autostart_other.go",
         "bridge.go",
         "bridge_unix.go",
         "bridge_windows.go",
@@ -30,6 +33,7 @@ go_binary(
 go_test(
     name = "rex_dev_tunnel_test",
     srcs = [
+        "autostart_test.go",
         "bridge_windows_test.go",
         "devtunnels_rest_test.go",
         "direct_test.go",
